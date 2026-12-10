@@ -15,8 +15,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     let reader = ReaderView()
     let navigator = NavigatorViewController()
     let notesPanel = NotesInspectorController()
-    let split = NSSplitViewController()
+    let split = LemmaSplitViewController()
     private var searchItem: NSSearchToolbarItem?
+    private weak var historyItem: NSToolbarItem?
     private var searchResults: [PDFSelection] = []
     private var searchIndex = 0
     private var lastQuery = ""
@@ -58,11 +59,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     // MARK: Setup
 
-    static let desk = NSColor(name: "LemmaDesk") { a in
-        a.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.125, green: 0.122, blue: 0.118, alpha: 1)
-            : NSColor(srgbRed: 0.918, green: 0.910, blue: 0.894, alpha: 1)
-    }
+    /// The standard colour behind pages; the character comes from the cards and the type.
+    static let desk = NSColor.underPageBackgroundColor
 
     private func buildContent() {
         reader.autoScales = true
@@ -105,6 +103,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         }
         notesPanel.onToggleFold = { [weak self] n in self?.toggleFold(n) }
         notesPanel.onEditMacros = { [weak self] anchor in self?.showPaperMacros(from: anchor) }
+        notesPanel.onFoldAll = { [weak self] in self?.foldAll(nil) }
+        notesPanel.onUnfoldAll = { [weak self] in self?.unfoldAll(nil) }
+        notesPanel.onExport = { [weak self] in self?.exportNotes(nil) }
 
         let sidebarItem = NSSplitViewItem(sidebarWithViewController: navigator)
         sidebarItem.minimumThickness = 180
@@ -122,12 +123,18 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         split.addSplitViewItem(inspector)
         split.splitView.autosaveName = "LemmaSplit2"
         window?.contentViewController = split
+        split.preserve = { [weak self] change in self?.keepingPlace(change) ?? change() }
 
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(pageChanged), name: .PDFViewPageChanged, object: reader)
         nc.addObserver(self, selector: #selector(settingsChanged), name: .lemmaSettingsChanged, object: nil)
         nc.addObserver(self, selector: #selector(notesChanged), name: .lemmaNotesChanged, object: nil)
         nc.addObserver(forName: .PDFViewScaleChanged, object: reader, queue: .main) { [weak self] _ in self?.hidePeek() }
+        nc.addObserver(forName: .PDFViewChangedHistory, object: reader, queue: .main) { [weak self] _ in
+            guard let self, let item = self.historyItem else { return }
+            let show = self.reader.canGoBack
+            if item.isHidden == show { item.isHidden = !show }
+        }
     }
 
     func documentReloaded() {
@@ -140,6 +147,16 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         reader.highlightedSelections = nil
         reader.document = pdf
         reader.notesLayer.attach()
+        // Folded marks saved over the text (older files, other tools) move into the margin.
+        if lemmaDocument?.readOnlyReason == nil {
+            MathNote.withoutNotifications {
+                for n in allNotes where n.isFolded {
+                    guard let p = n.page, let x = marginX(forMark: n, on: p) else { continue }
+                    if n.openTopLeft == nil { n.openTopLeft = n.topLeft }
+                    n.topLeft = CGPoint(x: x, y: n.topLeft.y)
+                }
+            }
+        }
         reader.notesLayer.reset()
         navigator.attach(reader)
         notesPanel.attach(reader)
@@ -150,7 +167,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     }
 
     private func buildToolbar() {
-        let toolbar = NSToolbar(identifier: "LemmaToolbar2")
+        let toolbar = NSToolbar(identifier: "LemmaToolbar3")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = true
@@ -160,25 +177,24 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [.toggleSidebar, .sidebarTrackingSeparator, .history, .flexibleSpace,
-         .zoom, .highlight, .comment, .search, .inspectorTrackingSeparator, .fold, .flexibleSpace, .toggleInspector]
+         .zoom, .highlight, .comment, .search, .inspectorTrackingSeparator, .flexibleSpace, .toggleInspector]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar) + [.space]
+        toolbarDefaultItemIdentifiers(toolbar) + [.space, .fold]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         switch id {
         case .history:
-            let group = NSToolbarItemGroup(itemIdentifier: id,
-                                           images: [symbol("chevron.backward"), symbol("chevron.forward")],
-                                           selectionMode: .momentary, labels: ["Back", "Forward"],
-                                           target: self, action: #selector(historyGroup(_:)))
-            group.label = "Back/Forward"
-            group.subitems[0].toolTip = "Back to where you were (⌘[)"
-            group.subitems[1].toolTip = "Forward (⌘])"
-            return group
+            // One Back button, shown only once you have followed a link.
+            let item = button(id, "Back", "arrow.uturn.backward", #selector(goBack(_:)),
+                              tip: "Back to where you were (⌘[)")
+            item.isNavigational = true
+            item.isHidden = true
+            historyItem = item
+            return item
         case .zoom:
             let group = NSToolbarItemGroup(itemIdentifier: id,
                                            images: [symbol("minus.magnifyingglass"), symbol("plus.magnifyingglass")],
@@ -334,7 +350,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     private func placement(beside anchor: CGRect, on page: PDFPage) -> Placement {
         let box = page.bounds(for: reader.displayBox)
         let col = textColumn(near: anchor.maxY, height: anchor.height, on: page) ?? anchor
-        let gap: CGFloat = 6, edge: CGFloat = 4, minimum: CGFloat = 96
+        let gap: CGFloat = 9, edge: CGFloat = 4, minimum: CGFloat = 96
         var p = Placement(topLeft: CGPoint(x: anchor.minX, y: anchor.minY - 4), width: nil, inMargin: false)
         if Settings.prefersMargin {
             let right = box.maxX - col.maxX - gap - edge, left = col.minX - box.minX - gap - edge
@@ -469,11 +485,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         let wasFolded = note.isFolded
         if wasFolded { applyFold(note, false) }
         clamp(note, to: page)
-        // Bring the card into view without jumping if it is already visible.
-        let visible = reader.convert(reader.safeAreaRect, to: page)
-        if !visible.insetBy(dx: 0, dy: 60).contains(CGPoint(x: note.bounds.minX, y: note.bounds.maxY)) {
-            reader.go(to: note.expandedBounds.insetBy(dx: -40, dy: -160), on: page)
-        }
+        // Make room for the card and the slip under it, scrolling only as far as needed.
+        let slipRoom = 140 / max(reader.scaleFactor, 0.1)
+        let card = note.expandedBounds
+        scrollToShow(CGRect(x: card.minX, y: card.minY - slipRoom, width: card.width, height: card.height + slipRoom), on: page)
         let s = NoteEditSession(note: note, isNew: isNew, highlights: highlights, reader: reader)
         s.onResize = { [weak self] note in
             guard let self, let page = note.page else { return }
@@ -611,8 +626,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         let r = n.bounds
         guard r.minX < col.maxX && r.maxX > col.minX else { return nil } // already clear of the text
         let box = page.bounds(for: reader.displayBox)
-        if box.maxX - col.maxX >= r.width + 8 { return col.maxX + 5 }
-        if col.minX - box.minX >= r.width + 8 { return col.minX - 5 - r.width }
+        if box.maxX - col.maxX >= r.width + 14 { return col.maxX + 9 }
+        if col.minX - box.minX >= r.width + 14 { return col.minX - 9 - r.width }
         return nil
     }
 
@@ -636,11 +651,91 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     // MARK: Peek
 
     private func showPeek(_ note: MathNote) {
-        guard peek == nil, session?.note !== note, let page = note.page else { return }
+        guard session?.note !== note, let page = note.page else { return }
+        if let current = peek { Fade.out(current, duration: 0.1); peek = nil }
         let card = CardOverlayView(layout: note.noteLayout, color: note.noteColor, fontSize: note.fontSize, floating: true)
         card.zoom = reader.scaleFactor
-        let r = note.expandedBounds
-        var f = reader.convert(CGRect(x: r.minX, y: r.maxY - card.cardSize.height,
+        // Where the card will open when unfolded.
+        let tl = note.openTopLeft ?? note.topLeft
+        var f = reader.convert(CGRect(x: tl.x, y: tl.y - card.cardSize.height,
+                                      width: card.cardSize.width, height: card.cardSize.height), from: page).integral
+        let safe = reader.safeAreaRect.insetBy(dx: 6, dy: 6)
+        f.origin.x = max(safe.minX, min(f.minX, safe.maxX - f.width))
+        f.origin.y = max(safe.minY, min(f.minY, safe.maxY - f.height))
+        card.frame = f
+        reader.overlayParent.addSubview(card)
+        // Grow out of the ribbon.
+        Fade.in(card, duration: 0.16)
+        if let layer = card.layer, !Glide.reduceMotion {
+            let grow = CASpringAnimation(perceptualDuration: 0.22, bounce: 0)
+            grow.keyPath = "transform.scale"
+            grow.fromValue = 0.94
+            grow.toValue = 1
+            grow.duration = grow.settlingDuration
+            layer.add(grow, forKey: "grow")
+        }
+        peek = card
+    }
+
+    private func hidePeek() {
+        peekPinned = false
+        currentForeign = nil
+        pendingPeek?.cancel(); pendingPeek = nil
+        guard let card = peek else { return }
+        peek = nil
+        lastPeekClosed = Date()
+        Fade.out(card, duration: 0.12)
+    }
+
+    private var lastPeekClosed = Date.distantPast
+
+    func reader(_ view: ReaderView, hover note: MathNote?) {
+        pendingPeek?.cancel()
+        guard let note else {
+            // A short grace, so passing between two ribbons doesn't flicker.
+            let work = DispatchWorkItem { [weak self] in if self?.peekPinned == false { self?.hidePeek() } }
+            pendingPeek = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in self?.showPeek(note) }
+        pendingPeek = work
+        // Warm: once one peek has shown, the next opens at once.
+        let warm = peek != nil || Date().timeIntervalSince(lastPeekClosed) < 0.5
+        DispatchQueue.main.asyncAfter(deadline: .now() + (warm ? 0 : 0.15), execute: work)
+    }
+
+    /// A note from another app, typeset: shown on hover, or kept open after a click.
+    private var peekPinned = false
+
+    func reader(_ view: ReaderView, hoverForeign annotation: PDFAnnotation?, on page: PDFPage?, pinned: Bool) {
+        if peekPinned && !pinned { return }
+        guard let annotation, let page else { hidePeek(); return }
+        pendingPeek?.cancel()
+        let show = { [weak self] in
+            guard let self else { return }
+            self.hidePeek()
+            self.peekPinned = pinned
+            self.showForeignPeek(annotation, on: page)
+            if pinned { self.notesPanel.selectAnnotation(annotation) }
+        }
+        if pinned { show(); return }
+        let work = DispatchWorkItem(block: show)
+        pendingPeek = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    private func showForeignPeek(_ a: PDFAnnotation, on page: PDFPage) {
+        let text = a.contents ?? ""
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let layout = NoteLayout(source: text, preamble: Settings.preamble(for: page.document), fontSize: Settings.fontSize,
+                                maxWidth: Settings.maxWidth)
+        let card = CardOverlayView(layout: layout, color: NoteColor.nearest(to: a.color), fontSize: Settings.fontSize, floating: true)
+        card.zoom = reader.scaleFactor
+        // Beside a sticky note's icon; under a highlight.
+        let b = a.bounds
+        let topLeft = a.type == "Text" ? CGPoint(x: b.maxX + 4, y: b.maxY) : CGPoint(x: b.minX, y: b.minY - 4)
+        var f = reader.convert(CGRect(x: topLeft.x, y: topLeft.y - card.cardSize.height,
                                       width: card.cardSize.width, height: card.cardSize.height), from: page).integral
         let safe = reader.safeAreaRect.insetBy(dx: 6, dy: 6)
         f.origin.x = max(safe.minX, min(f.minX, safe.maxX - f.width))
@@ -651,52 +746,98 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         peek = card
     }
 
-    private func hidePeek() {
-        pendingPeek?.cancel(); pendingPeek = nil
-        guard let card = peek else { return }
-        peek = nil
-        Fade.out(card, duration: 0.12)
-    }
 
-    func reader(_ view: ReaderView, hover note: MathNote?) {
-        guard let note else { hidePeek(); return }
-        pendingPeek?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.showPeek(note) }
-        pendingPeek = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
-    }
 
     // MARK: Navigating comments
 
     @objc func nextComment(_ sender: Any?) { stepComment(1) }
     @objc func previousComment(_ sender: Any?) { stepComment(-1) }
 
+    /// Every comment, ours and other apps', in reading order (as in the Notes list).
+    private var readingOrder: [NoteItem] {
+        guard let doc = reader.document else { return [] }
+        var out: [NoteItem] = []
+        for i in 0..<doc.pageCount {
+            guard let page = doc.page(at: i) else { continue }
+            var here: [NoteItem] = []
+            for a in page.annotations {
+                if let n = a as? MathNote { here.append(.lemma(n)) }
+                else if NoteItem.isForeignComment(a) { here.append(.foreign(a, page)) }
+            }
+            out += here.sorted { $0.annotation.bounds.maxY > $1.annotation.bounds.maxY }
+        }
+        return out
+    }
+
+    /// The comment from another app currently shown (pinned), if any.
+    private weak var currentForeign: PDFAnnotation?
+
     private func stepComment(_ step: Int) {
-        let notes = allNotes.sorted { $0.ordinal < $1.ordinal }
-        guard !notes.isEmpty, let doc = reader.document else { NSSound.beep(); return }
-        let target: MathNote
-        if let cur = reader.selectedNote, let i = notes.firstIndex(where: { $0 === cur }) {
-            target = notes[(i + step + notes.count) % notes.count]
+        let items = readingOrder
+        guard !items.isEmpty, let doc = reader.document else { NSSound.beep(); return }
+        let current: PDFAnnotation? = reader.selectedNote ?? currentForeign
+        let target: NoteItem
+        if let current, let i = items.firstIndex(where: { $0.annotation === current }) {
+            target = items[(i + step + items.count) % items.count]
         } else {
             // Start from the current reading position.
             let here = reader.currentPage.map { doc.index(for: $0) } ?? 0
-            func idx(_ n: MathNote) -> Int { n.page.map { doc.index(for: $0) } ?? 0 }
-            target = step > 0 ? (notes.first { idx($0) >= here } ?? notes[0])
-                              : (notes.last { idx($0) <= here } ?? notes[notes.count - 1])
+            func idx(_ it: NoteItem) -> Int { it.page.map { doc.index(for: $0) } ?? 0 }
+            target = step > 0 ? (items.first { idx($0) >= here } ?? items[0])
+                              : (items.last { idx($0) <= here } ?? items[items.count - 1])
         }
-        reveal(.lemma(target))
+        reveal(target)
+    }
+
+    /// Scrolls the least distance that shows `rect` (page space) clear of the toolbar.
+    private func scrollToShow(_ rect: CGRect, on page: PDFPage) {
+        guard let doc = reader.documentView else { return }
+        var r = reader.convert(rect, from: page)
+        let topInset = reader.bounds.maxY - reader.safeAreaRect.maxY
+        r = r.insetBy(dx: -16, dy: -16)
+        r.size.height += reader.isFlipped ? 0 : topInset
+        if reader.isFlipped { r.origin.y -= topInset; r.size.height += topInset }
+        // Already in view: don't move the page at all.
+        if reader.safeAreaRect.insetBy(dx: 0, dy: 8).contains(reader.convert(rect, from: page)) { return }
+        doc.scrollToVisible(doc.convert(r, from: reader))
     }
 
     private func reveal(_ item: NoteItem) {
         guard let page = item.page else { return }
         let a = item.annotation
-        let rect = (a as? MathNote)?.expandedBounds ?? a.bounds
-        let visible = reader.convert(reader.safeAreaRect, to: page)
-        if !visible.insetBy(dx: 0, dy: 40).contains(rect) || reader.currentPage !== page {
-            reader.go(to: rect.insetBy(dx: -40, dy: -140), on: page)
+        scrollToShow(a.bounds, on: page)
+        switch item {
+        case .lemma(let n):
+            currentForeign = nil
+            reader.select(n)
+        case .foreign(let f, let p):
+            reader.select(nil)
+            reader(reader, hoverForeign: f, on: p, pinned: true)
+            currentForeign = f
+            notesPanel.selectAnnotation(f)
         }
-        if case .lemma(let n) = item { reader.select(n) } else { reader.select(nil) }
+        flash(a.bounds, on: page)
         window?.makeFirstResponder(reader)
+    }
+
+    /// A brief accent outline, so the eye finds what was just revealed.
+    private func flash(_ rect: CGRect, on page: PDFPage) {
+        guard !Glide.reduceMotion else { return }
+        let r = reader.convert(rect, from: page).insetBy(dx: -4, dy: -4)
+        let v = NSView(frame: r)
+        v.wantsLayer = true
+        v.layer?.borderColor = NSColor.controlAccentColor.cgColor
+        v.layer?.borderWidth = 2
+        v.layer?.cornerRadius = 5
+        reader.overlayParent.addSubview(v)
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1; fade.toValue = 0
+        fade.beginTime = CACurrentMediaTime() + 0.35
+        fade.duration = 0.45
+        fade.fillMode = .backwards
+        v.layer?.add(fade, forKey: "flash")
+        v.alphaValue = 0
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) { v.removeFromSuperview() }
     }
 
     // MARK: Undoable insert / remove
@@ -750,6 +891,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     func reader(_ view: ReaderView, selectionChanged note: MathNote?) {
         notesPanel.select(note)
     }
+
+    func readerDidScroll(_ view: ReaderView) { hidePeek() }
 
     func readerWillHandleClick(_ view: ReaderView) {
         session?.close()
@@ -820,6 +963,27 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         ClosureMenuItem(title: title, handler: handler)
     }
 
+    // MARK: Keeping your place
+
+    /// Opening or closing a panel shouldn't move the page under you: hold the zoom during
+    /// the animation, refit once at the end, and come back to the same spot.
+    func keepingPlace(_ change: () -> Void) {
+        let dest = reader.currentDestination
+        let auto = reader.autoScales
+        reader.autoScales = false
+        change()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) { [weak self] in
+            guard let self else { return }
+            if auto { self.reader.autoScales = true }
+            if let dest { self.reader.go(to: dest) }
+        }
+    }
+
+    private func setCollapsed(_ item: NSSplitViewItem, _ collapsed: Bool) {
+        guard item.isCollapsed != collapsed else { return }
+        keepingPlace { item.animator().isCollapsed = collapsed }
+    }
+
     // MARK: Paper macros
 
     @objc func editPaperMacros(_ sender: Any?) {
@@ -871,16 +1035,16 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     @objc func showThumbnails(_ sender: Any?) { showNavigator(.thumbnails) }
     @objc func showOutline(_ sender: Any?) { showNavigator(.outline) }
     @objc func showComments(_ sender: Any?) {
-        inspectorItem.animator().isCollapsed = !inspectorItem.isCollapsed
+        setCollapsed(inspectorItem, !inspectorItem.isCollapsed)
     }
     @objc func filterNotes(_ sender: Any?) {
-        if inspectorItem.isCollapsed { inspectorItem.animator().isCollapsed = false }
+        setCollapsed(inspectorItem, false)
         notesPanel.focusFilter()
     }
 
     private func showNavigator(_ mode: SidebarMode) {
-        if navigatorItem.isCollapsed { navigatorItem.animator().isCollapsed = false }
-        else if navigator.mode == mode { navigatorItem.animator().isCollapsed = true; return }
+        if navigatorItem.isCollapsed { setCollapsed(navigatorItem, false) }
+        else if navigator.mode == mode { setCollapsed(navigatorItem, true); return }
         navigator.show(mode)
     }
 
@@ -944,7 +1108,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                let s = p.selection(for: h.bounds)?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
                 quote = "> " + s.replacingOccurrences(of: "\n", with: " ") + "\n\n"
             }
-            md += "## \(n.ordinal). Page \(label)\n\n\(quote)\(n.source)\n\n"
+            md += "## Page \(label)\n\n\(quote)\(n.source)\n\n"
         }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = ((title as NSString).deletingPathExtension) + " — notes.md"
@@ -999,7 +1163,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             NSSound.beep()
             return
         }
-        for r in searchResults { r.color = NSColor.systemYellow.withAlphaComponent(0.45) }
+        // The system find colour, so hits never look like your own (ochre) highlights.
+        // A cool, transient tint, so hits never look like your own (warm) highlights.
+        for r in searchResults { r.color = NSColor.systemTeal.withAlphaComponent(0.28) }
         reader.highlightedSelections = searchResults
         let current = searchResults[searchIndex]
         reader.setCurrentSelection(current, animate: true)
@@ -1014,13 +1180,13 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     private func showSearchSidebar(_ q: String) {
         if sidebarWasCollapsed == nil { sidebarWasCollapsed = navigatorItem.isCollapsed }
-        if navigatorItem.isCollapsed { navigatorItem.animator().isCollapsed = false }
+        setCollapsed(navigatorItem, false)
         navigator.showResults(searchResults, query: q)
     }
 
     private func endSearchSidebar() {
         navigator.endResults()
-        if sidebarWasCollapsed == true { navigatorItem.animator().isCollapsed = true }
+        if sidebarWasCollapsed == true { setCollapsed(navigatorItem, true) }
         sidebarWasCollapsed = nil
     }
 
@@ -1111,4 +1277,18 @@ final class ClosureMenuItem: NSMenuItem {
     required init(coder: NSCoder) { fatalError() }
 
     @objc private func fire() { handler() }
+}
+
+
+/// The window's split view; its sidebar and inspector toggles keep the reader's place.
+final class LemmaSplitViewController: NSSplitViewController {
+    var preserve: ((() -> Void) -> Void)?
+
+    override func toggleSidebar(_ sender: Any?) {
+        if let preserve { preserve { super.toggleSidebar(sender) } } else { super.toggleSidebar(sender) }
+    }
+
+    override func toggleInspector(_ sender: Any?) {
+        if let preserve { preserve { super.toggleInspector(sender) } } else { super.toggleInspector(sender) }
+    }
 }

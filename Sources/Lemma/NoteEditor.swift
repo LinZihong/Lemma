@@ -81,13 +81,22 @@ final class SourceSlip: NSGlassEffectView, NSTextViewDelegate {
     var onDone: (() -> Void)?
 
     static let width: CGFloat = 384
+    private lazy var widthConstraint = contentWidthAnchorPlaceholder()
+    private func contentWidthAnchorPlaceholder() -> NSLayoutConstraint { NSLayoutConstraint() }
+    /// The slip is as wide as its card allows: 300 to 384 points.
+    var width: CGFloat = SourceSlip.width {
+        didSet { widthConstraint.constant = width }
+    }
 
     init(source: String, color: NoteColor) {
         super.init(frame: NSRect(x: 0, y: 0, width: SourceSlip.width, height: 120))
-        cornerRadius = 16
+        cornerRadius = 18
         style = .regular
 
         let content = NSView()
+        widthConstraint = content.widthAnchor.constraint(equalToConstant: SourceSlip.width)
+        // Calm the glass over busy page text so the source reads cleanly.
+        tintColor = NSColor.textBackgroundColor.withAlphaComponent(0.72)
         textView.isRichText = false
         textView.allowsUndo = true
         textView.font = SourceSlip.mono
@@ -119,7 +128,7 @@ final class SourceSlip: NSGlassEffectView, NSTextViewDelegate {
         let colors = NSStackView()
         colors.spacing = 5
         for c in NoteColor.allCases {
-            let b = NSButton(image: Swatch.image(c, diameter: 11), target: self, action: #selector(pick(_:)))
+            let b = NSButton(image: Swatch.image(c, diameter: 13, framed: true), target: self, action: #selector(pick(_:)))
             b.isBordered = false
             b.refusesFirstResponder = true
             b.toolTip = c.title
@@ -142,7 +151,6 @@ final class SourceSlip: NSGlassEffectView, NSTextViewDelegate {
         done.borderShape = .capsule
         done.controlSize = .small
         done.tintProminence = .primary
-        done.bezelColor = Palette.rubricUI
         done.keyEquivalent = ""
         done.refusesFirstResponder = true
 
@@ -163,7 +171,7 @@ final class SourceSlip: NSGlassEffectView, NSTextViewDelegate {
             footer.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
             footer.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
             footer.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -9),
-            content.widthAnchor.constraint(equalToConstant: SourceSlip.width),
+            widthConstraint,
         ])
         contentView = content
         highlight()
@@ -178,15 +186,17 @@ final class SourceSlip: NSGlassEffectView, NSTextViewDelegate {
     var preferredHeight: CGFloat { textHeight.constant + 10 + 6 + 22 + 9 }
 
     func setCaption(_ text: String?) {
+        if (text ?? "") == caption.stringValue { return }
         caption.stringValue = text ?? ""
         caption.toolTip = text
         hint.isHidden = text != nil
+        if text != nil { Fade.in(caption, duration: 0.15) }
     }
 
     func setColor(_ color: NoteColor) {
         for b in swatches {
             let c = NoteColor(rawValue: b.identifier?.rawValue ?? "") ?? .yellow
-            b.image = Swatch.image(c, diameter: 11, selected: c == color)
+            b.image = Swatch.image(c, diameter: 13, selected: c == color, framed: true)
         }
     }
 
@@ -200,9 +210,12 @@ final class SourceSlip: NSGlassEffectView, NSTextViewDelegate {
 
     func undoManager(for view: NSTextView) -> UndoManager? { privateUndo }
 
+    /// Whether the last edit changed the slip's height (so it should glide).
+    private(set) var heightChanged = false
+
     func textDidChange(_ notification: Notification) {
         highlight()
-        sizeText()
+        heightChanged = sizeText()
         onText?(textView.string)
     }
 
@@ -216,25 +229,24 @@ final class SourceSlip: NSGlassEffectView, NSTextViewDelegate {
         return true
     }
 
-    /// Quiet syntax colouring: math in the rubric, commands in a muted ink, comments faint.
+    /// Quiet syntax colouring: math reads as normal text, its delimiters in the rubric,
+    /// commands in a muted ink, comments faint.
     private func highlight() {
         guard let storage = textView.textStorage else { return }
         let full = NSRange(location: 0, length: storage.length)
         let s = storage.string
         storage.beginEditing()
         storage.setAttributes([.font: SourceSlip.mono, .foregroundColor: NSColor.labelColor], range: full)
-        let math = Palette.rubricUI
-        let patterns = [
-            "\\$\\$[\\s\\S]*?\\$\\$", "(?<!\\\\)\\$(?:\\\\.|[^$\\\\])*\\$", "\\\\\\[[\\s\\S]*?\\\\\\]", "\\\\\\([\\s\\S]*?\\\\\\)",
-            "\\\\begin\\{(equation|align|gather|multline|CD)\\*?\\}[\\s\\S]*?\\\\end\\{\\1\\*?\\}",
-        ]
-        for p in patterns {
-            guard let re = try? NSRegularExpression(pattern: p) else { continue }
-            for m in re.matches(in: s, range: full) { storage.addAttribute(.foregroundColor, value: math, range: m.range) }
-        }
         if let re = try? NSRegularExpression(pattern: "\\\\[A-Za-z@]+\\*?") {
             for m in re.matches(in: s, range: full) {
                 storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: m.range)
+            }
+        }
+        // Math delimiters: $, $$, \[ \], \( \), \begin{…}/\end{…} of display environments.
+        let delims = "(?<!\\\\)\\$\\$?|\\\\[\\[\\]()]|\\\\(?:begin|end)\\{(?:equation|align|gather|multline|CD)\\*?\\}"
+        if let re = try? NSRegularExpression(pattern: delims) {
+            for m in re.matches(in: s, range: full) {
+                storage.addAttribute(.foregroundColor, value: Palette.rubricUI, range: m.range)
             }
         }
         if let re = try? NSRegularExpression(pattern: "(?<!\\\\)%.*$", options: [.anchorsMatchLines]) {
@@ -251,6 +263,8 @@ final class SourceSlip: NSGlassEffectView, NSTextViewDelegate {
 /// letters offers matching commands (your macros first).
 final class LaTeXTextView: NSTextView {
     var onCommit: (() -> Void)?
+    /// ⌘. throws away this round of edits.
+    var onRevert: (() -> Void)?
     /// Focus left the source (another field, the Notes list, the page…).
     var onResign: (() -> Void)?
     private var completing = false
@@ -266,6 +280,7 @@ final class LaTeXTextView: NSTextView {
             onCommit?(); return
         }
         if event.keyCode == 53 { onCommit?(); return }
+        if event.charactersIgnoringModifiers == ".", event.modifierFlags.contains(.command) { onRevert?(); return }
         if event.characters == "$", selectedRange().length > 0 {
             let r = selectedRange()
             let s = (string as NSString).substring(with: r)
@@ -290,9 +305,9 @@ final class LaTeXTextView: NSTextView {
     private func offerCompletion() {
         guard let r = commandRange else { return }
         let prefix = (string as NSString).substring(with: r)
-        guard !LaTeXCommands.matching(prefix).isEmpty else { return }
-        // Don't offer what is already complete.
-        if LaTeXCommands.matching(prefix) == [prefix] { return }
+        let options = LaTeXCommands.matching(prefix)
+        // Nothing to offer, or the prefix is already a whole command (\\in, not \\int).
+        guard !options.isEmpty, !options.contains(prefix) else { return }
         completing = true
         complete(nil)
         completing = false
@@ -303,7 +318,7 @@ final class LaTeXTextView: NSTextView {
     override func completions(forPartialWordRange charRange: NSRange, indexOfSelectedItem index: UnsafeMutablePointer<Int>) -> [String]? {
         let prefix = (string as NSString).substring(with: charRange)
         guard prefix.hasPrefix("\\") else { return super.completions(forPartialWordRange: charRange, indexOfSelectedItem: index) }
-        index.pointee = 0
+        index.pointee = -1   // nothing pre-selected: typing on never commits a guess
         return Array(LaTeXCommands.matching(prefix).prefix(40))
     }
 }
@@ -341,7 +356,13 @@ enum LaTeXCommands {
 
     static func matching(_ prefix: String) -> [String] {
         var seen = Set<String>()
+        let user = Set(userMacros())
         return (userMacros() + common).filter { $0.hasPrefix(prefix) && seen.insert($0).inserted }
+            .sorted { a, b in
+                // Your macros first, then the shortest (most likely) command.
+                if user.contains(a) != user.contains(b) { return user.contains(a) }
+                return a.count != b.count ? a.count < b.count : a < b
+            }
     }
 }
 
@@ -384,6 +405,11 @@ final class NoteEditSession {
         slip = SourceSlip(source: note.source, color: note.noteColor)
         slip.onText = { [weak self] text in self?.textChanged(text) }
         slip.onDone = { [weak self] in self?.close() }
+        slip.textView.onRevert = { [weak self] in
+            guard let self else { return }
+            self.slip.textView.string = self.originalSource
+            self.close()
+        }
         slip.textView.onResign = { [weak self] in
             guard let self, !self.isClosed else { return }
             let fr = self.slip.window?.firstResponder
@@ -430,13 +456,16 @@ final class NoteEditSession {
     }
 
     private func textChanged(_ text: String) {
-        if slip.sizeText() == false { position(animated: false) }
+        if slip.heightChanged { position(animated: true) }
         pendingTypeset?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.typeset(text) }
         pendingTypeset = work
         // Coalesce bursts of keystrokes; typesetting itself takes a few ms.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
     }
+
+    /// Errors shown on the card right now; the same ones again need no pause.
+    private var shownErrors: [String] = []
 
     private func typeset(_ text: String) {
         pendingTypeset = nil
@@ -445,15 +474,19 @@ final class NoteEditSession {
         if trial.errors.isEmpty {
             slip.setCaption(nil)
             apply(text)
+        } else if trial.errors == shownErrors {
+            // A known problem elsewhere in the note: keep the card live.
+            apply(text)
         } else {
-            // Probably mid-formula: keep the last good card, and speak up only after a pause.
+            // A new problem, probably a formula still being typed: keep the last good card,
+            // and mention it only once you pause.
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 self.slip.setCaption(MathErrors.friendly(trial.errors[0]))
                 self.apply(text)
             }
             pendingError = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
         }
     }
 
@@ -464,10 +497,14 @@ final class NoteEditSession {
     private func apply(_ text: String) {
         guard note.source != text else { return }
         markEdited()
+        let oldSize = card.cardSize
         note.source = text
+        shownErrors = note.noteLayout.errors
         onResize?(note)
-        card.update(layout: note.noteLayout, color: note.noteColor, animated: true)
-        position(animated: true)
+        // Cross-fade only when the card changes shape; otherwise just redraw, so glyphs never shimmer.
+        let reshaped = MathNote.cardSize(for: note.noteLayout, fontSize: note.fontSize) != oldSize
+        card.update(layout: note.noteLayout, color: note.noteColor, animated: reshaped)
+        position(animated: reshaped)
     }
 
     /// Commits whatever is typed now, errors included.
@@ -484,6 +521,10 @@ final class NoteEditSession {
         position(animated: false)
     }
 
+    /// Decided once per session so the slip never jumps while you type.
+    private var slipOnRight: Bool?
+    private var slipBelow: Bool?
+
     func position(animated: Bool) {
         guard let reader, let page = note.page else { return }
         let zoom = reader.scaleFactor
@@ -491,18 +532,21 @@ final class NoteEditSession {
         let pageRect = CGRect(x: note.bounds.minX, y: note.bounds.maxY - card.cardSize.height,
                               width: card.cardSize.width, height: card.cardSize.height)
         let cardFrame = reader.convert(pageRect, from: page).integral
+        // The card's reserved column (its maximum width), so a growing card doesn't drag the slip.
+        let reserved = (note.maxWidth + 2 * MathNote.padX + MathNote.spine) * zoom
+        let w = min(SourceSlip.width, max(300, reserved + 12))
+        if slip.width != w { slip.width = w }
         // The toolbar floats over the top of the reader; keep clear of it.
         let visible = reader.safeAreaRect.insetBy(dx: 8, dy: 8)
         let h = slip.preferredHeight
-        // Under a card in the right half, align to its right edge so the slip covers less of the text.
-        let x = cardFrame.midX > reader.bounds.midX ? cardFrame.maxX + 6 - SourceSlip.width : cardFrame.minX - 6
-        var slipFrame = CGRect(x: x, y: 0, width: SourceSlip.width, height: h)
-        // Beneath the card if it fits, otherwise above it.
+        if slipOnRight == nil { slipOnRight = cardFrame.midX > reader.bounds.midX }
+        let x = slipOnRight! ? cardFrame.minX + reserved - w : cardFrame.minX
+        var slipFrame = CGRect(x: x, y: 0, width: w, height: h)
         let flipped = reader.isFlipped
         let belowY = flipped ? cardFrame.maxY + 8 : cardFrame.minY - 8 - h
         let aboveY = flipped ? cardFrame.minY - 8 - h : cardFrame.maxY + 8
-        let fitsBelow = flipped ? belowY + h <= visible.maxY : belowY >= visible.minY
-        slipFrame.origin.y = fitsBelow ? belowY : aboveY
+        if slipBelow == nil { slipBelow = flipped ? belowY + h <= visible.maxY : belowY >= visible.minY }
+        slipFrame.origin.y = slipBelow! ? belowY : aboveY
         slipFrame.origin.x = min(max(slipFrame.minX, visible.minX), visible.maxX - slipFrame.width)
         slipFrame.origin.y = min(max(slipFrame.minY, visible.minY), visible.maxY - h)
         let oldCard = card.frame, oldSlip = slip.frame
@@ -537,8 +581,13 @@ final class NoteEditSession {
         reader?.refresh(note)
         let card = self.card, slip = self.slip
         Fade.out(slip, duration: 0.14)
-        // The page now draws the same card underneath; let the overlay go once it has.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { card.removeFromSuperview() }
+        if note.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // An abandoned blank comment fades away rather than vanishing.
+            Fade.out(card, duration: 0.14)
+        } else {
+            // The page now draws the same card underneath; let the overlay go once it has.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { card.removeFromSuperview() }
+        }
         onClose?(self)
     }
 }
@@ -546,8 +595,10 @@ final class NoteEditSession {
 /// Smooth frame changes done with plain layer animations (AppKit's animator
 /// proxy left these overlay views undrawn).
 enum Glide {
+    static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
     static func from(_ old: CGRect, to new: CGRect, layer: CALayer?, duration: CFTimeInterval = 0.18) {
-        guard let layer, old != new, old.width > 0, old.height > 0 else { return }
+        guard let layer, old != new, old.width > 0, old.height > 0, !reduceMotion else { return }
         // Views keep their content pinned to the top-left while growing.
         let fromPos = CGPoint(x: old.minX + layer.anchorPoint.x * old.width, y: old.minY + layer.anchorPoint.y * old.height)
         let move = CABasicAnimation(keyPath: "position")
@@ -562,6 +613,24 @@ enum Glide {
     }
 }
 
+extension Glide {
+    /// A critically damped spring between two frames (no bounce).
+    static func spring(from old: CGRect, to new: CGRect, layer: CALayer) {
+        guard old != new, old.width > 0, old.height > 0, !reduceMotion else { return }
+        let fromPos = CGPoint(x: old.minX + layer.anchorPoint.x * old.width, y: old.minY + layer.anchorPoint.y * old.height)
+        let move = CASpringAnimation(perceptualDuration: 0.3, bounce: 0)
+        move.keyPath = "position"
+        move.fromValue = NSValue(point: fromPos)
+        let size = CASpringAnimation(perceptualDuration: 0.3, bounce: 0)
+        size.keyPath = "bounds.size"
+        size.fromValue = NSValue(size: old.size)
+        move.duration = move.settlingDuration
+        size.duration = size.settlingDuration
+        layer.add(move, forKey: "springPosition")
+        layer.add(size, forKey: "springSize")
+    }
+}
+
 /// Fades that never leave a view stuck half-way: the model value is set at
 /// once and the motion is a layer animation layered on top.
 enum Fade {
@@ -573,7 +642,7 @@ enum Fade {
         fade.fromValue = 0; fade.toValue = 1
         let group = CAAnimationGroup()
         var anims: [CAAnimation] = [fade]
-        if rise != 0 {
+        if rise != 0 && !Glide.reduceMotion {
             let move = CABasicAnimation(keyPath: "transform.translation.y")
             move.fromValue = -rise; move.toValue = 0
             anims.append(move)

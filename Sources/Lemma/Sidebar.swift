@@ -14,6 +14,9 @@ final class NavigatorViewController: NSViewController, NSOutlineViewDataSource, 
     private let resultsHeader = NSTextField(labelWithString: "")
     private var results: [PDFSelection] = []
     private var resultsQuery = ""
+    /// Results grouped under a heading per page.
+    private enum ResultRow { case page(String), match(Int) }
+    private var resultRows: [ResultRow] = []
     private(set) var showingResults = false
     var onPickResult: ((Int) -> Void)?
 
@@ -75,8 +78,9 @@ final class NavigatorViewController: NSViewController, NSOutlineViewDataSource, 
         resultsScroll.documentView = resultsTable
         resultsScroll.drawsBackground = false
         resultsScroll.hasVerticalScroller = true
-        resultsHeader.font = .systemFont(ofSize: 11, weight: .semibold)
-        resultsHeader.textColor = .secondaryLabelColor
+        resultsHeader.font = .systemFont(ofSize: 13, weight: .semibold)
+        resultsHeader.textColor = .labelColor
+        resultsHeader.lineBreakMode = .byTruncatingTail
 
         NSLayoutConstraint.activate([
             tabs.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 6),
@@ -142,11 +146,22 @@ final class NavigatorViewController: NSViewController, NSOutlineViewDataSource, 
     func showResults(_ selections: [PDFSelection], query: String) {
         results = selections
         resultsQuery = query
+        resultRows = []
+        var lastPage: PDFPage?
+        for (i, sel) in selections.enumerated() {
+            if let p = sel.pages.first, p !== lastPage {
+                lastPage = p
+                let idx = (p.document?.index(for: p) ?? 0) + 1
+                let label = p.label.flatMap { $0.isEmpty || $0 == "\(idx)" ? nil : $0 } ?? "\(idx)"
+                resultRows.append(.page("Page \(label)"))
+            }
+            resultRows.append(.match(i))
+        }
         resultsTable.reloadData()
         showingResults = true
-        tabs.selectedSegment = -1
+        tabs.isHidden = true
         container.subviews.forEach { $0.removeFromSuperview() }
-        resultsHeader.stringValue = selections.count == 1 ? "1 MATCH" : "\(selections.count) MATCHES"
+        resultsHeader.stringValue = selections.count == 1 ? "1 match for “\(query)”" : "\(selections.count) matches for “\(query)”"
         let stack = NSStackView(views: [resultsHeader, resultsScroll])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -167,36 +182,54 @@ final class NavigatorViewController: NSViewController, NSOutlineViewDataSource, 
     }
 
     func selectResult(_ index: Int) {
-        guard showingResults, index < results.count else { return }
-        resultsTable.selectRowIndexes([index], byExtendingSelection: false)
-        resultsTable.scrollRowToVisible(index)
+        guard showingResults, let row = resultRows.firstIndex(where: { if case .match(index) = $0 { return true }; return false })
+        else { return }
+        resultsTable.selectRowIndexes([row], byExtendingSelection: false)
+        resultsTable.scrollRowToVisible(row)
     }
 
     func endResults() {
         guard showingResults else { return }
         showingResults = false
         results = []
+        resultRows = []
         resultsTable.reloadData()   // before the table leaves the view, or it asks for stale rows
+        tabs.isHidden = false
         show(mode)
     }
 
-    func numberOfRows(in tableView: NSTableView) -> Int { results.count }
+    func numberOfRows(in tableView: NSTableView) -> Int { resultRows.count }
+
+    func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool {
+        if case .page = resultRows[row] { return true }
+        return false
+    }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+        if case .match = resultRows[row] { return true }
+        return false
+    }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let sel = results[row]
         let cell = NSTableCellView()
-        let page = sel.pages.first
-        let pageText = page.map { p -> String in
-            if let l = p.label, !l.isEmpty { return "p. \(l)" }
-            return "p. \((p.document?.index(for: p) ?? 0) + 1)"
-        } ?? ""
+        guard case .match(let i) = resultRows[row] else {
+            guard case .page(let title) = resultRows[row] else { return nil }
+            let label = NSTextField(labelWithString: title)
+            label.font = .systemFont(ofSize: 11, weight: .semibold)
+            label.textColor = .secondaryLabelColor
+            label.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
+                label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            ])
+            return cell
+        }
+        let sel = results[i]
         let snippet = NSTextField(wrappingLabelWithString: "")
         snippet.maximumNumberOfLines = 2
         snippet.attributedStringValue = NavigatorViewController.snippet(for: sel, query: resultsQuery)
-        let pageLabel = NSTextField(labelWithString: pageText)
-        pageLabel.font = .systemFont(ofSize: 10.5, weight: .medium)
-        pageLabel.textColor = .tertiaryLabelColor
-        let stack = NSStackView(views: [pageLabel, snippet])
+        let stack = NSStackView(views: [snippet])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 1
@@ -259,7 +292,8 @@ final class NavigatorViewController: NSViewController, NSOutlineViewDataSource, 
 
     @objc private func resultClicked() {
         let row = resultsTable.clickedRow
-        if row >= 0 { onPickResult?(row) }
+        guard row >= 0, row < resultRows.count, case .match(let i) = resultRows[row] else { return }
+        onPickResult?(i)
     }
 
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
@@ -335,10 +369,10 @@ final class NotesInspectorController: NSViewController, NSTableViewDataSource, N
     var onEdit: ((NoteItem) -> Void)?
     var onToggleFold: ((MathNote) -> Void)?
     var onEditMacros: ((NSView) -> Void)?
+    var onFoldAll: (() -> Void)?
+    var onUnfoldAll: (() -> Void)?
+    var onExport: (() -> Void)?
     private let macrosButton = NSButton()
-
-    private let titleLabel = NSTextField(labelWithString: "Notes")
-    private let countLabel = NSTextField(labelWithString: "")
     private let filter = NSSearchField()
     private let table = NSTableView()
     private let scroll = NSScrollView()
@@ -348,10 +382,8 @@ final class NotesInspectorController: NSViewController, NSTableViewDataSource, N
     private var layoutCache: [ObjectIdentifier: (String, CGFloat, NoteLayout)] = [:]
 
     override func loadView() {
-        let root = NSView()
-        titleLabel.font = Fonts.text(size: 17)
-        countLabel.font = .systemFont(ofSize: 11)
-        countLabel.textColor = .secondaryLabelColor
+        let root = AppearanceView()
+        root.onChange = { [weak self] in self?.appearanceChanged() }
         filter.placeholderString = "Filter notes"
         filter.delegate = self
         filter.controlSize = .regular
@@ -380,29 +412,25 @@ final class NotesInspectorController: NSViewController, NSTableViewDataSource, N
         emptyLabel.textColor = .secondaryLabelColor
         emptyLabel.font = .systemFont(ofSize: 12)
 
-        macrosButton.title = "Macros"
-        macrosButton.image = NSImage(systemSymbolName: "function", accessibilityDescription: nil)
-        macrosButton.imagePosition = .imageLeading
-        macrosButton.bezelStyle = .glass
-        macrosButton.controlSize = .small
+        // One quiet row: the filter, and a menu for the paper's macros and the bulk actions.
+        macrosButton.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "More")
+        macrosButton.isBordered = false
+        macrosButton.contentTintColor = .secondaryLabelColor
         macrosButton.target = self
-        macrosButton.action = #selector(macrosClicked)
-        macrosButton.toolTip = "Macros for this paper. They are saved inside the PDF."
-        let header = NSStackView(views: [titleLabel, countLabel, NSView(), macrosButton])
-        header.alignment = .firstBaseline
-        header.spacing = 8
-        for v in [header, filter, scroll, emptyLabel] as [NSView] {
+        macrosButton.action = #selector(moreClicked)
+        macrosButton.toolTip = "Macros for this paper, fold all, export"
+        let header = NSStackView(views: [filter, macrosButton])
+        header.alignment = .centerY
+        header.spacing = 6
+        for v in [header, scroll, emptyLabel] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 8),
-            header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            header.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
-            filter.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
-            filter.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
-            filter.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
-            scroll.topAnchor.constraint(equalTo: filter.bottomAnchor, constant: 6),
+            header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
+            header.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
+            scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 6),
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
@@ -414,7 +442,7 @@ final class NotesInspectorController: NSViewController, NSTableViewDataSource, N
         view = root
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(reloadSoon), name: .lemmaNotesChanged, object: nil)
-        nc.addObserver(self, selector: #selector(reloadSoon), name: .lemmaNoteNeedsDisplay, object: nil)
+        // (Not on every redraw while typing: the list updates when an edit is finished.)
         // Notes are typeset at the list's width; re-typeset when it changes.
         scroll.postsFrameChangedNotifications = true
         nc.addObserver(forName: NSView.frameDidChangeNotification, object: scroll, queue: .main) { [weak self] _ in
@@ -424,6 +452,35 @@ final class NotesInspectorController: NSViewController, NSTableViewDataSource, N
         }
     }
     private var lastWidth: CGFloat = 0
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        view.postsFrameChangedNotifications = true
+    }
+
+    /// Typeset rows use the list's ink colour, so redraw them when light/dark changes.
+    func appearanceChanged() { layoutCache = [:]; reload() }
+
+    @objc private func moreClicked() {
+        let menu = NSMenu()
+        let macros = NSMenuItem(title: "Macros for This Paper…", action: #selector(macrosClicked), keyEquivalent: "")
+        macros.target = self
+        macros.image = NSImage(systemSymbolName: "function", accessibilityDescription: nil)
+        menu.addItem(macros)
+        menu.addItem(.separator())
+        for (title, sel) in [("Fold All", #selector(foldAllClicked)), ("Unfold All", #selector(unfoldAllClicked)),
+                             ("Export as Markdown…", #selector(exportClicked))] {
+            let it = NSMenuItem(title: title, action: sel, keyEquivalent: "")
+            it.target = self
+            it.isEnabled = !all.isEmpty
+            menu.addItem(it)
+        }
+        menu.autoenablesItems = false
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: macrosButton.bounds.height + 4), in: macrosButton)
+    }
+    @objc private func foldAllClicked() { onFoldAll?() }
+    @objc private func unfoldAllClicked() { onUnfoldAll?() }
+    @objc private func exportClicked() { onExport?() }
 
     func attach(_ view: ReaderView) {
         pdfView = view
@@ -463,7 +520,7 @@ final class NotesInspectorController: NSViewController, NSTableViewDataSource, N
         items = q.isEmpty ? all : all.filter { $0.text.localizedCaseInsensitiveContains(q) }
         table.reloadData()
         let n = all.count
-        countLabel.stringValue = n == 0 ? "" : (q.isEmpty ? "\(n)" : "\(items.count) of \(n)")
+        filter.placeholderString = n == 0 ? "Filter notes" : (n == 1 ? "Filter 1 note" : "Filter \(n) notes")
         if let sel = pdfView?.selectedNote { select(sel, scroll: false) }
         if all.isEmpty {
             emptyLabel.stringValue = "No notes yet.\n\nSelect a passage and press ⌃⌘N to write one. Use $…$ for math."
@@ -481,6 +538,12 @@ final class NotesInspectorController: NSViewController, NSTableViewDataSource, N
         if scroll { table.scrollRowToVisible(row) }
     }
 
+    func selectAnnotation(_ a: PDFAnnotation) {
+        guard let row = items.firstIndex(where: { $0.annotation === a }) else { return }
+        table.selectRowIndexes([row], byExtendingSelection: false)
+        table.scrollRowToVisible(row)
+    }
+
     func focusFilter() { view.window?.makeFirstResponder(filter) }
 
     // MARK: Table
@@ -489,63 +552,70 @@ final class NotesInspectorController: NSViewController, NSTableViewDataSource, N
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let item = items[row]
-        let width = max(160, tableView.bounds.width - 34)
+        let width = max(160, tableView.bounds.width - 30)
         let cell = NSTableCellView()
 
-        let number = NSTextField(labelWithString: "")
-        let meta = NSTextField(labelWithString: "")
-        meta.font = .systemFont(ofSize: 11)
-        meta.textColor = .secondaryLabelColor
-        meta.lineBreakMode = .byTruncatingTail
-        meta.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // Line 1: what the note is about (the passage, or who wrote it), then the page.
+        let lead = NSTextField(labelWithString: "")
+        lead.lineBreakMode = .byTruncatingTail
+        lead.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let pageLabel = NSTextField(labelWithString: pageTitle(item))
+        pageLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        pageLabel.textColor = .tertiaryLabelColor
         var accessory: NSView?
         let spine: NSColor?
 
         switch item {
         case .lemma(let note):
-            number.attributedStringValue = NSAttributedString(string: "\(note.ordinal)", attributes: [
-                .font: Fonts.text(size: 15, italic: true), .foregroundColor: Palette.rubricUI,
-            ])
-            var parts = [pageTitle(item)]
+            var parts: [String] = []
+            if let quote = passage(of: note) { parts.append("“\(quote)”") }
             if let who = note.userName, !who.isEmpty, who != Settings.authorName { parts.append(who) }
             if note.editedElsewhere != nil { parts.append("edited in another app") }
-            meta.stringValue = parts.joined(separator: " · ")
+            lead.stringValue = parts.joined(separator: " · ")
+            lead.font = .systemFont(ofSize: 11)
+            lead.textColor = .secondaryLabelColor
             spine = note.noteColor.accent
             let fold = NSButton(image: NSImage(systemSymbolName: note.isFolded ? "rectangle.expand.vertical" : "rectangle.compress.vertical",
                                                accessibilityDescription: note.isFolded ? "Unfold" : "Fold")!,
                                 target: self, action: #selector(foldClicked(_:)))
             fold.isBordered = false
+            fold.symbolConfiguration = .init(pointSize: 11, weight: .regular)
             fold.contentTintColor = note.isFolded ? Palette.rubricUI : .tertiaryLabelColor
             fold.tag = row
             fold.toolTip = note.isFolded ? "Folded on the page. Click to unfold." : "Fold on the page"
             accessory = fold
         case .foreign(let a, _):
             let who = (a.userName?.isEmpty == false ? a.userName! : "Someone")
-            number.attributedStringValue = NSAttributedString(string: who, attributes: [
-                .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold), .foregroundColor: NSColor.secondaryLabelColor,
-            ])
             let kind = a.type == "Text" ? "note" : a.type == "FreeText" ? "text box" : (a.type ?? "comment").lowercased()
-            meta.stringValue = "\(kind) · \(pageTitle(item))"
+            lead.stringValue = "\(who) · \(kind)"
+            lead.font = .systemFont(ofSize: 11, weight: .medium)
+            lead.textColor = .secondaryLabelColor
             spine = nil
-            let convert = NSButton(title: "Make LaTeX", target: self, action: #selector(convertClicked(_:)))
-            convert.bezelStyle = .glass
-            convert.controlSize = .mini
+            let convert = NSButton(title: "Convert", target: self, action: #selector(convertClicked(_:)))
+            convert.isBordered = false
+            convert.font = .systemFont(ofSize: 11, weight: .medium)
+            convert.contentTintColor = Palette.rubricUI
             convert.tag = row
-            convert.toolTip = "Turn this into a Lemma comment, typeset and editable"
+            convert.toolTip = "Convert to a Lemma comment: typeset on the page and editable"
+            convert.setAccessibilityLabel("Convert to Lemma comment")
             accessory = convert
         }
 
-        let top = NSStackView(views: [number, meta] + (accessory.map { [NSView(), $0] } ?? []))
+        let top = NSStackView(views: [lead, NSView(), pageLabel] + (accessory.map { [$0] } ?? []))
         top.alignment = .firstBaseline
         top.spacing = 6
         let imageView = NSImageView(image: typeset(item, width: width, spine: spine))
+        // The typeset note is an image; give assistive tech its text.
+        imageView.setAccessibilityLabel(item.text)
+        imageView.setAccessibilityRole(.staticText)
+        cell.setAccessibilityLabel([lead.stringValue, pageTitle(item), item.text].filter { !$0.isEmpty }.joined(separator: ", "))
         imageView.imageAlignment = .alignTopLeft
         imageView.imageScaling = .scaleNone
         let stack = NSStackView(views: [top, imageView])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 5
-        stack.edgeInsets = NSEdgeInsets(top: 9, left: 6, bottom: 9, right: 4)
+        stack.edgeInsets = NSEdgeInsets(top: 10, left: 6, bottom: 10, right: 4)
         stack.translatesAutoresizingMaskIntoConstraints = false
         top.translatesAutoresizingMaskIntoConstraints = false
         cell.addSubview(stack)
@@ -559,14 +629,29 @@ final class NotesInspectorController: NSViewController, NSTableViewDataSource, N
         return cell
     }
 
+    /// The highlighted passage a note talks about, if it has one.
+    private func passage(of note: MathNote) -> String? {
+        guard let link = note.linkID, let doc = pdfView?.document else { return nil }
+        var pages = [note.page].compactMap { $0 }
+        for i in 0..<doc.pageCount { if let p = doc.page(at: i), p !== note.page { pages.append(p) } }
+        for p in pages {
+            for h in p.annotations where !(h is MathNote) && (h.value(forAnnotationKey: MathNote.linkKey) as? String) == link {
+                let text = p.selection(for: h.bounds)?.string?
+                    .replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                if let text, !text.isEmpty { return text }
+            }
+        }
+        return nil
+    }
+
     /// Every note typeset afresh at the list's width and one size, in the
     /// list's own ink, with a thin spine in its colour (dashed for notes
     /// written in other readers). `$…$` in a Preview or Acrobat note is real math here.
     private func typeset(_ item: NoteItem, width: CGFloat, spine: NSColor?) -> NSImage {
         let text = item.text
         let key = ObjectIdentifier(item.annotation)
-        let fs: CGFloat = 11.5
-        let indent: CGFloat = 10
+        let fs: CGFloat = 13
+        let indent: CGFloat = 11
         let maxW = width - indent - 4
         let layout: NoteLayout
         let cacheText = text + "\u{0}" + PaperMacros.get(pdfView?.document)
@@ -574,14 +659,18 @@ final class NotesInspectorController: NSViewController, NSTableViewDataSource, N
             layout = NoteLayout(source: text, preamble: Settings.preamble(for: pdfView?.document), fontSize: fs, maxWidth: maxW)
             layoutCache[key] = (cacheText, maxW, layout)
         }
-        let size = NSSize(width: max(layout.size.width, 20) + indent + 2, height: max(layout.size.height, fs * 1.2) + 4)
+        // Long notes show their first few lines; the page has the rest.
+        let maxHeight = fs * 1.35 * 7
+        let fullHeight = max(layout.size.height, fs * 1.2) + 4
+        let truncated = fullHeight > maxHeight
+        let size = NSSize(width: max(layout.size.width, 20) + indent + 2, height: min(fullHeight, maxHeight))
         return NSImage(size: size, flipped: false) { _ in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             let ink = NSColor.labelColor.cgColor
             ctx.saveGState()
             if let spine {
                 ctx.setFillColor(spine.cgColor)
-                ctx.fill(CGRect(x: 0, y: 1, width: 2, height: size.height - 2))
+                ctx.fill(CGRect(x: 0, y: 1, width: 2.5, height: size.height - 2))
             } else {
                 ctx.setStrokeColor(NSColor.tertiaryLabelColor.cgColor)
                 ctx.setLineWidth(1.5)
@@ -590,7 +679,21 @@ final class NotesInspectorController: NSViewController, NSTableViewDataSource, N
                 ctx.strokePath()
             }
             ctx.restoreGState()
-            layout.draw(in: ctx, topLeft: CGPoint(x: indent, y: size.height - 2), ink: ink)
+            ctx.saveGState()
+            ctx.clip(to: CGRect(x: indent, y: 0, width: size.width, height: size.height))
+            if truncated {
+                // Fade the last line out rather than cutting it in half.
+                ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+                layout.draw(in: ctx, topLeft: CGPoint(x: indent, y: size.height - 2), ink: ink)
+                let fade = CGGradient(colorsSpace: nil, colors: [CGColor(gray: 0, alpha: 1), CGColor(gray: 0, alpha: 0)] as CFArray,
+                                      locations: [0, 1])!
+                ctx.setBlendMode(.destinationIn)
+                ctx.drawLinearGradient(fade, start: CGPoint(x: 0, y: fs * 2.2), end: CGPoint(x: 0, y: 0), options: [.drawsAfterEndLocation])
+                ctx.endTransparencyLayer()
+            } else {
+                layout.draw(in: ctx, topLeft: CGPoint(x: indent, y: size.height - 2), ink: ink)
+            }
+            ctx.restoreGState()
             return true
         }
     }
@@ -709,4 +812,14 @@ final class PaperMacrosEditor: NSViewController {
     }
 
     @objc private func done() { commit() }
+}
+
+
+/// A view that reports light/dark changes.
+final class AppearanceView: NSView {
+    var onChange: (() -> Void)?
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        onChange?()
+    }
 }

@@ -8,7 +8,7 @@ It works like Preview, plus LaTeX comments.
 - **Comment on a passage:** select text and press **⌃⌘N** (or the red **Comment** button). The passage is highlighted and the comment goes in the margin beside it, like marginalia; if the margin is too narrow, it goes just below the passage.
 - **Comment anywhere:** press ⌃⌘N with nothing selected, then click on the page.
 - **Write:** type normal text, with math between `$…$` or `\[…\]`. The card on the page *is* the preview: it re-typesets as you type, while the LaTeX source sits in a glass panel underneath. While a formula is unfinished the card keeps its last good rendering; an error is mentioned only once you pause. Finish with **⌘↩**, **Esc** or a click on the page.
-- **Fold:** click a comment's number, or select it and press **Space**, to fold it to a small numbered mark. Hover over the mark to peek at it. **⌥⇧⌘←/→** folds or unfolds every comment.
+- **Fold:** click a folded comment's mark, or select a comment and press **Space**, to fold it to a small blank slip in the margin. Hover over the mark to peek at it. **⌥⇧⌘←/→** folds or unfolds every comment.
 - **Navigate:** **⌃⌘↓/↑** jumps to the next or previous comment. Hovering a reference such as “Theorem 2.1”, “(3.4)” or “[12]” previews its target; **⌘[** comes back after you follow one.
 - **Notes inspector** (⌥⌘4, right): every comment in reading order, typeset, with a filter field (⌥⌘F). Notes made in other PDF readers are listed too.
 - **Edit, move, delete:** double-click to edit, drag to move, **⌫** to delete. **⌘Z** undoes all of it.

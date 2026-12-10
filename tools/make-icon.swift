@@ -63,8 +63,8 @@ func draw(_ s: String, font: String, size: CGFloat, at p: CGPoint) {
     NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: ink]).draw(at: p)
 }
 draw("∫", font: "LMRoman10-Regular", size: 230, at: CGPoint(x: 520, y: 282))
-draw("f", font: "LMRoman10-Italic", size: 140, at: CGPoint(x: 628, y: 330))
-draw("dx", font: "LMRoman10-Italic", size: 120, at: CGPoint(x: 712, y: 340))
+draw("f", font: "LMRoman10-Italic", size: 140, at: CGPoint(x: 596, y: 330))
+draw("dx", font: "LMRoman10-Italic", size: 120, at: CGPoint(x: 676, y: 340))
 
 NSGraphicsContext.current = nil
 try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: a[2]))

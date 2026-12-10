@@ -153,15 +153,17 @@ extension Settings {
 }
 
 enum Swatch {
-    static func image(_ c: NoteColor, diameter: CGFloat, selected: Bool = false) -> NSImage {
-        let size = diameter + (selected ? 6 : 0)
+    /// A colour dot; selected or not, it occupies the same frame, so nothing shifts on pick.
+    static func image(_ c: NoteColor, diameter: CGFloat, selected: Bool = false, framed: Bool = false) -> NSImage {
+        let size = framed ? diameter + 8 : diameter + (selected ? 6 : 0)
         let img = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
-            let inner = rect.insetBy(dx: selected ? 3 : 0, dy: selected ? 3 : 0)
+            let pad: CGFloat = framed ? 4 : (selected ? 3 : 0)
+            let inner = rect.insetBy(dx: pad, dy: pad)
             c.accent.setFill()
             NSBezierPath(ovalIn: inner).fill()
             if selected {
                 NSColor.labelColor.withAlphaComponent(0.6).setStroke()
-                let ring = NSBezierPath(ovalIn: rect.insetBy(dx: 0.75, dy: 0.75))
+                let ring = NSBezierPath(ovalIn: framed ? inner.insetBy(dx: -2.5, dy: -2.5) : rect.insetBy(dx: 0.75, dy: 0.75))
                 ring.lineWidth = 1.5
                 ring.stroke()
             }

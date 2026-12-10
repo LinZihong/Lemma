@@ -44,6 +44,19 @@ enum NoteColor: String, CaseIterable {
         }
     }
 
+    /// The closest of Lemma's colours to an annotation colour from another app.
+    static func nearest(to color: NSColor?) -> NoteColor {
+        guard let c = color?.usingColorSpace(.sRGB) else { return .yellow }
+        var best = NoteColor.yellow, dist = CGFloat.infinity
+        for n in allCases {
+            guard let a = n.accent.usingColorSpace(.sRGB) else { continue }
+            let d = pow(a.redComponent - c.redComponent, 2) + pow(a.greenComponent - c.greenComponent, 2)
+                + pow(a.blueComponent - c.blueComponent, 2)
+            if d < dist { dist = d; best = n }
+        }
+        return best
+    }
+
     /// Text highlight: a soft wash of the same hue.
     var highlight: NSColor {
         switch self {
@@ -90,7 +103,7 @@ final class MathNote: PDFAnnotation {
     var linkID: String? { didSet { persist() } }
     var isFolded = false { didSet { if oldValue != isFolded { persist(); relayout() } } }
     /// Position in reading order, shown on the folded mark. Set by the document.
-    var ordinal = 0 { didSet { if oldValue != ordinal, isFolded { resize() } } }
+    var ordinal = 0
 
     /// Drawn only on screen; cleared before the document is written.
     var isSelectedInView = false
@@ -215,10 +228,9 @@ final class MathNote: PDFAnnotation {
         return CGSize(width: ceil(content.width + 2 * padX + spine), height: ceil(content.height + 2 * padY))
     }
 
-    /// The folded mark: a small slip carrying the note's number.
-    static func markSize(ordinal: Int, fontSize: CGFloat) -> CGSize {
-        let digits = CGFloat(String(max(ordinal, 1)).count)
-        return CGSize(width: ceil(fontSize * (0.95 + 0.5 * digits) + spine), height: ceil(fontSize * 1.45))
+    /// The folded mark: a slim ribbon in the comment's colour, like a bookmark in the margin.
+    static func markSize(fontSize: CGFloat) -> CGSize {
+        CGSize(width: 5, height: ceil(fontSize * 1.5))
     }
 
     var expandedSize: CGSize { MathNote.cardSize(for: noteLayout, fontSize: fontSize) }
@@ -230,7 +242,7 @@ final class MathNote: PDFAnnotation {
     }
 
     func resize() {
-        let size = isFolded ? MathNote.markSize(ordinal: ordinal, fontSize: fontSize) : expandedSize
+        let size = isFolded ? MathNote.markSize(fontSize: fontSize) : expandedSize
         let old = bounds
         let newBounds = CGRect(x: old.minX, y: old.maxY - size.height, width: size.width, height: size.height)
         if newBounds != old { bounds = newBounds }
@@ -289,9 +301,9 @@ final class MathNote: PDFAnnotation {
         guard bakes else { return }
         // Take one consistent snapshot: this may run on a PDFKit rendering thread.
         let folded = isFolded, rect = bounds, color = noteColor
-        let selected = false, fs = fontSize, n = ordinal   // never bake a selection ring
+        let selected = false, fs = fontSize   // never bake a selection ring
         if folded {
-            MathNote.drawMark(ordinal: n, color: color, in: context, rect: rect, selected: selected, fontSize: fs)
+            MathNote.drawMark(color: color, in: context, rect: rect, selected: selected, fontSize: fs)
         } else {
             MathNote.drawCard(layout: noteLayout, color: color, in: context, rect: rect, selected: selected, fontSize: fs)
         }
@@ -340,23 +352,14 @@ final class MathNote: PDFAnnotation {
         } else {
             layout.draw(in: ctx, topLeft: origin, ink: Palette.ink)
         }
-        if selected { ring(ctx, rect, radius: 2.5) }
         ctx.restoreGState()
     }
 
-    static func drawMark(ordinal: Int, color: NoteColor, in ctx: CGContext, rect: CGRect,
-                         selected: Bool, fontSize: CGFloat) {
+    static func drawMark(color: NoteColor, in ctx: CGContext, rect: CGRect, selected: Bool, fontSize: CGFloat) {
         ctx.saveGState()
-        _ = slip(ctx, rect, color: color, radius: 2.5)
-        let attr = NSAttributedString(string: String(max(ordinal, 1)), attributes: [
-            .font: Fonts.text(size: fontSize * 0.95, italic: true), ctColorKey: Palette.rubric.cgColor,
-        ])
-        let line = CTLineCreateWithAttributedString(attr)
-        let w = CTLineGetTypographicBounds(line, nil, nil, nil)
-        let x = rect.minX + spine + (rect.width - spine - w) / 2
-        let y = rect.midY - fontSize * 0.32
-        GlyphPainter.draw(line, at: CGPoint(x: x, y: y), in: ctx, fallback: Palette.rubric.cgColor)
-        if selected { ring(ctx, rect, radius: 2.5) }
+        ctx.addPath(CGPath(roundedRect: rect, cornerWidth: 2, cornerHeight: 2, transform: nil))
+        ctx.setFillColor(color.accent.cgColor)
+        ctx.fillPath()
         ctx.restoreGState()
     }
 

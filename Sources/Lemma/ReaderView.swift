@@ -9,8 +9,11 @@ protocol ReaderViewDelegate: AnyObject {
     func reader(_ view: ReaderView, moved note: MathNote, from oldTopLeft: CGPoint)
     func reader(_ view: ReaderView, selectionChanged note: MathNote?)
     func reader(_ view: ReaderView, hover note: MathNote?)
+    /// Hovering (or clicking) a note written in another app: show its text typeset.
+    func reader(_ view: ReaderView, hoverForeign annotation: PDFAnnotation?, on page: PDFPage?, pinned: Bool)
     /// A click landed on the page; finish any comment being written.
     func readerWillHandleClick(_ view: ReaderView)
+    func readerDidScroll(_ view: ReaderView)
     func readerContextMenu(_ view: ReaderView, for note: MathNote?, at point: CGPoint, on page: PDFPage?) -> [NSMenuItem]
 }
 
@@ -57,6 +60,18 @@ final class ReaderView: PDFView {
     private let placementHint = GlassHint(text: "Click where the comment should go · Esc to cancel")
     private let linkPreview = LinkPreviewController()
     private var hoveredNote: MathNote?
+    private weak var hoveredForeign: PDFAnnotation?
+
+    /// A comment from another app (sticky note, commented highlight…) under the pointer.
+    func foreignComment(at windowPoint: NSPoint) -> (PDFAnnotation, PDFPage)? {
+        let p = convert(windowPoint, from: nil)
+        guard !notesHidden, let page = page(for: p, nearest: false) else { return nil }
+        let pp = convert(p, to: page)
+        guard let a = page.annotations.reversed().first(where: {
+            NoteItem.isForeignComment($0) && $0.bounds.insetBy(dx: -2, dy: -2).contains(pp)
+        }) else { return nil }
+        return (a, page)
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -95,7 +110,8 @@ final class ReaderView: PDFView {
         if notesHidden { return (nil, page, pp) }
         let hit = page.annotations.reversed().first {
             guard let n = $0 as? MathNote, !n.isCoveredByOverlay else { return false }
-            return n.bounds.insetBy(dx: -2, dy: -2).contains(pp)
+            // Folded ribbons are slim; give them a generous target.
+            return (n.isFolded ? n.bounds.insetBy(dx: -7, dy: -5) : n.bounds.insetBy(dx: -2, dy: -2)).contains(pp)
         } as? MathNote
         return (hit, page, pp)
     }
@@ -116,6 +132,10 @@ final class ReaderView: PDFView {
 
         guard let note = hit, let page else {
             selectedNote = nil
+            if let (a, fp) = foreignComment(at: event.locationInWindow), a.type == "Text" {
+                noteDelegate?.reader(self, hoverForeign: a, on: fp, pinned: true)
+                return
+            }
             super.mouseDown(with: event)
             return
         }
@@ -141,6 +161,7 @@ final class ReaderView: PDFView {
             let p = convert(convert(e.locationInWindow, from: nil), to: page)
             var dx = p.x - start.x, dy = p.y - start.y
             if !moved && hypot(dx, dy) < 2 { continue }
+            if !moved && hypot(dx, dy) < 3 { continue }
             if !moved { NSCursor.closedHand.push(); moved = true; noteDelegate?.reader(self, hover: nil) }
             // Keep the whole card on the page: anything outside it is invisible in every reader.
             let w = note.bounds.width, h = note.bounds.height
@@ -162,10 +183,15 @@ final class ReaderView: PDFView {
         super.mouseMoved(with: event)
         if isPlacingNote { NSCursor.crosshair.set(); return }
         let (hit, page, pp) = note(at: event.locationInWindow)
-        if hit != nil { NSCursor.openHand.set() }
+        if hit?.isFolded == true { NSCursor.pointingHand.set() }
         if hit !== hoveredNote {
             hoveredNote = hit
             noteDelegate?.reader(self, hover: hit?.isFolded == true ? hit : nil)
+        }
+        let foreign = hit == nil ? foreignComment(at: event.locationInWindow) : nil
+        if foreign?.0 !== hoveredForeign {
+            hoveredForeign = foreign?.0
+            noteDelegate?.reader(self, hoverForeign: foreign?.0, on: foreign?.1, pinned: false)
         }
         // Internal links: preview the target in place.
         if hit == nil, let page, let link = page.annotation(at: pp), link.type == "Link",
@@ -180,11 +206,14 @@ final class ReaderView: PDFView {
         super.mouseExited(with: event)
         linkPreview.leave()
         if hoveredNote != nil { hoveredNote = nil; noteDelegate?.reader(self, hover: nil) }
+        if hoveredForeign != nil { hoveredForeign = nil; noteDelegate?.reader(self, hoverForeign: nil, on: nil, pinned: false) }
     }
 
     override func scrollWheel(with event: NSEvent) {
         linkPreview.close()
         if hoveredNote != nil { hoveredNote = nil; noteDelegate?.reader(self, hover: nil) }
+        hoveredForeign = nil
+        noteDelegate?.readerDidScroll(self)
         super.scrollWheel(with: event)
     }
 
@@ -255,7 +284,7 @@ final class OverlayHost: NSView {
 final class GlassHint: NSGlassEffectView {
     init(text: String) {
         super.init(frame: .zero)
-        cornerRadius = 15
+        cornerRadius = 16   // a capsule: the hint is about 32 pt tall
         let label = NSTextField(labelWithString: text)
         label.font = .systemFont(ofSize: 12, weight: .medium)
         label.textColor = .labelColor
@@ -381,7 +410,7 @@ final class LinkPreviewController: NSObject, NSPopoverDelegate {
             // Comments are drawn by Lemma, not PDFKit; add them to the preview too.
             for case let n as MathNote in page.annotations where n.bounds.intersects(region) {
                 if n.isFolded {
-                    MathNote.drawMark(ordinal: n.ordinal, color: n.noteColor, in: ctx, rect: n.bounds, selected: false, fontSize: n.fontSize)
+                    MathNote.drawMark(color: n.noteColor, in: ctx, rect: n.bounds, selected: false, fontSize: n.fontSize)
                 } else {
                     MathNote.drawCard(layout: n.noteLayout, color: n.noteColor, in: ctx, rect: n.bounds, selected: false, fontSize: n.fontSize)
                 }
