@@ -112,6 +112,7 @@ enum MainMenu {
         m.addItem(item("Close", #selector(NSWindow.performClose(_:)), "w"))
         m.addItem(item("Save", #selector(NSDocument.save(_:)), "s"))
         m.addItem(item("Duplicate", #selector(NSDocument.duplicate(_:)), "s", [.command, .shift]))
+        m.addItem(item("Export Reading Copy…", #selector(DocumentWindowController.exportReadingCopy(_:)), "", []))
         m.addItem(item("Rename…", #selector(NSDocument.rename(_:))))
         m.addItem(item("Move To…", #selector(NSDocument.move(_:))))
         m.addItem(item("Revert To Saved", #selector(NSDocument.revertToSaved(_:))))

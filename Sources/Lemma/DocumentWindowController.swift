@@ -129,7 +129,16 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         nc.addObserver(self, selector: #selector(pageChanged), name: .PDFViewPageChanged, object: reader)
         nc.addObserver(self, selector: #selector(settingsChanged), name: .lemmaSettingsChanged, object: nil)
         nc.addObserver(self, selector: #selector(notesChanged), name: .lemmaNotesChanged, object: nil)
-        nc.addObserver(forName: .PDFViewScaleChanged, object: reader, queue: .main) { [weak self] _ in self?.hidePeek() }
+        nc.addObserver(forName: .PDFViewScaleChanged, object: reader, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.hidePeek()
+            // Zooming keeps a selected comment (and its passage) in view.
+            if let n = self.reader.selectedNote, let page = n.page {
+                var r = n.bounds
+                for (h, p) in self.linkedHighlights(of: n) where p === page { r = r.union(h.bounds) }
+                DispatchQueue.main.async { self.scrollToShow(r, on: page) }
+            }
+        }
         for name in [NSNotification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
             nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
                 guard let self, (n.object as? UndoManager) === self.lemmaDocument?.undoManager else { return }
@@ -458,8 +467,16 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         session?.close()
         let text = a.contents ?? ""
         let replaces = a.type == "Text" || a.type == "FreeText"
-        let p = replaces ? Placement(topLeft: CGPoint(x: a.bounds.minX, y: a.bounds.maxY), width: nil, inMargin: false)
-                         : placement(beside: a.bounds, on: page)
+        // Beside the text, in the margin when there is room, never over the proof.
+        var p = placement(beside: a.bounds, on: page)
+        if replaces && !p.inMargin, let col = textColumn(near: a.bounds.maxY, on: page),
+           a.bounds.minX >= col.maxX || a.bounds.maxX <= col.minX {
+            // A sticky that sat in a narrow margin: keep the card there at the margin's width.
+            let box = page.bounds(for: reader.displayBox)
+            let left = a.bounds.minX >= col.maxX ? col.maxX + 9 : box.minX + 4
+            let width = a.bounds.minX >= col.maxX ? box.maxX - col.maxX - 13 : col.minX - box.minX - 13
+            p = Placement(topLeft: CGPoint(x: left, y: a.bounds.maxY), width: width - 2 * MathNote.padX - MathNote.spine, inMargin: true)
+        }
         let note = MathNote(source: text, topLeft: p.topLeft, color: Settings.noteColor, fontSize: Settings.fontSize,
                             maxWidth: p.width.map { min($0, Settings.maxWidth) } ?? Settings.maxWidth)
         if let who = a.userName, !who.isEmpty { note.userName = who }
@@ -720,7 +737,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         if peekPinned && !pinned { return }
         guard let annotation, let page else { hidePeek(); return }
         // A text box is already readable on the page (typeset there if it holds math): no copy.
-        if annotation.type == "FreeText" { if !pinned { hidePeek() }; return }
+        if annotation.type == "FreeText" { hidePeek(); return }
         pendingPeek?.cancel()
         let show = { [weak self] in
             guard let self else { return }
@@ -995,6 +1012,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             guard let self else { return }
             if auto { self.reader.autoScales = true }
             if let dest { self.reader.go(to: dest) }
+            // Settle the page number on where the reading area ended up.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.pageChanged() }
         }
     }
 
@@ -1112,6 +1131,41 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         }
     }
 
+    /// Used by the self-test.
+    func debugReadingCopy() -> Data? {
+        let folded = allNotes.filter { $0.isFolded }
+        MathNote.withoutNotifications { folded.forEach { applyFold($0, false) } }
+        let data = try? lemmaDocument?.bakedData(highlightText: false)
+        MathNote.withoutNotifications { folded.forEach { applyFold($0, true) } }
+        reader.notesLayer.sync()
+        return data
+    }
+
+    /// A copy to send: every comment expanded and typeset on the page, no note bubbles.
+    /// Your own file and its fold choices are untouched.
+    @objc func exportReadingCopy(_ sender: Any?) {
+        guard let window, let doc = lemmaDocument else { return }
+        flushEditing()
+        let title = ((doc.displayName ?? "Paper") as NSString).deletingPathExtension
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = title + " (reading copy).pdf"
+        panel.allowedContentTypes = [.pdf]
+        panel.beginSheetModal(for: window) { [weak self] resp in
+            guard resp == .OK, let url = panel.url, let self else { return }
+            let folded = self.allNotes.filter { $0.isFolded }
+            MathNote.withoutNotifications { folded.forEach { self.applyFold($0, false) } }
+            let data = try? doc.bakedData(highlightText: false)
+            MathNote.withoutNotifications { folded.forEach { self.applyFold($0, true) } }
+            self.reader.notesLayer.sync()
+            do {
+                guard let data else { throw CocoaError(.fileWriteUnknown) }
+                try data.write(to: url, options: .atomic)
+            } catch {
+                self.presentError(error)
+            }
+        }
+    }
+
     /// Writes every comment, in reading order, as Markdown with LaTeX math.
     @objc func exportNotes(_ sender: Any?) {
         guard let window, let doc = reader.document else { return }
@@ -1182,7 +1236,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             if let hit, let page = hit.pages.first {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
                     self?.scrollToShow(hit.bounds(for: page), on: page)
-                    self?.pageChanged()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self?.pageChanged() }
                 }
             }
             return

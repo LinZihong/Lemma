@@ -103,10 +103,17 @@ final class LemmaDocument: NSDocument {
     }
 
     override func data(ofType typeName: String) throws -> Data {
-        guard let pdf else { throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError) }
         // Include whatever is being typed right now.
         windowControllers.compactMap { $0 as? DocumentWindowController }.forEach { $0.flushEditing() }
-        syncLinkedHighlights()
+        return try bakedData(highlightText: true)
+    }
+
+    /// The PDF with every comment drawn into it. With `highlightText`, a folded comment's
+    /// text also rides on its highlight, so readers like Preview can show it from the bubble;
+    /// expanded comments need no bubble, since the card itself is on the page.
+    func bakedData(highlightText: Bool) throws -> Data {
+        guard let pdf else { throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError) }
+        if highlightText { syncLinkedHighlights() }
         // PDFKit caches each annotation's appearance stream; on screen ours stays empty (Lemma
         // draws comments itself). Mark this document's notes for baking first, then invalidate,
         // so a concurrent render can only ever cache the real card; restore afterwards.
@@ -147,7 +154,7 @@ final class LemmaDocument: NSDocument {
     func syncLinkedHighlights() {
         guard let pdf else { return }
         var text: [String: String] = [:]
-        for n in allNotes { if let l = n.linkID { text[l] = n.source } }
+        for n in allNotes where n.isFolded { if let l = n.linkID { text[l] = n.source } }
         for i in 0..<pdf.pageCount {
             for a in pdf.page(at: i)?.annotations ?? [] where !(a is MathNote) {
                 if let l = a.value(forAnnotationKey: MathNote.linkKey) as? String, let t = text[l], a.contents != t { a.contents = t }

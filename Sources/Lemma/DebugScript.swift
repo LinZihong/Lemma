@@ -221,6 +221,12 @@ enum SelfTest {
         }))
         steps.append((0.2, {
             guard let wc = wc(), let doc = wc.document as? LemmaDocument else { return }
+            if let copy = wc.debugReadingCopy(), let back = PDFDocument(data: copy) {
+                try? copy.write(to: out.appendingPathComponent("reading-copy.pdf"))
+                let stamps = (0..<back.pageCount).flatMap { back.page(at: $0)!.annotations.filter { $0.type == "Stamp" } }
+                let bubbles = (0..<back.pageCount).flatMap { back.page(at: $0)!.annotations.filter { $0.type == "Highlight" && !($0.contents ?? "").isEmpty } }
+                print("reading copy: \(stamps.count) comments, all expanded: \(stamps.allSatisfy { ($0.value(forAnnotationKey: MathNote.foldedKey) as? String) == "false" }), highlight bubbles: \(bubbles.count); live notes still folded: \(doc.allNotes.map { $0.isFolded })")
+            }
             print("folded flags before saving folded.pdf:", doc.allNotes.map { "\($0.ordinal):\($0.isFolded)" })
             doc.save(to: out.appendingPathComponent("folded.pdf"), ofType: "com.adobe.pdf", for: .saveToOperation) { _ in
                 if let back = PDFDocument(url: out.appendingPathComponent("folded.pdf")) {
