@@ -130,6 +130,12 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         nc.addObserver(self, selector: #selector(settingsChanged), name: .lemmaSettingsChanged, object: nil)
         nc.addObserver(self, selector: #selector(notesChanged), name: .lemmaNotesChanged, object: nil)
         nc.addObserver(forName: .PDFViewScaleChanged, object: reader, queue: .main) { [weak self] _ in self?.hidePeek() }
+        for name in [NSNotification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+            nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
+                guard let self, (n.object as? UndoManager) === self.lemmaDocument?.undoManager else { return }
+                self.hidePeek()
+            }
+        }
         nc.addObserver(forName: .PDFViewChangedHistory, object: reader, queue: .main) { [weak self] _ in
             guard let self, let item = self.historyItem else { return }
             if !self.reader.canGoBack { self.followedLink = false }
@@ -463,6 +469,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     }
 
     private func setConverted(_ note: MathNote, from a: PDFAnnotation, on page: PDFPage, replaces: Bool, forward: Bool) {
+        hidePeek()
         if forward {
             if replaces { page.removeAnnotation(a) } else { a.setValue("true", forAnnotationKey: NoteItem.convertedKey) }
             page.addAnnotation(note)
@@ -712,13 +719,18 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     func reader(_ view: ReaderView, hoverForeign annotation: PDFAnnotation?, on page: PDFPage?, pinned: Bool) {
         if peekPinned && !pinned { return }
         guard let annotation, let page else { hidePeek(); return }
+        // A text box is already readable on the page (typeset there if it holds math): no copy.
+        if annotation.type == "FreeText" { if !pinned { hidePeek() }; return }
         pendingPeek?.cancel()
         let show = { [weak self] in
             guard let self else { return }
             self.hidePeek()
             self.peekPinned = pinned
             self.showForeignPeek(annotation, on: page)
-            if pinned { self.notesPanel.selectAnnotation(annotation) }
+            if pinned {
+                self.notesPanel.selectAnnotation(annotation)
+                self.currentForeign = annotation   // next/previous continue from here
+            }
         }
         if pinned { show(); return }
         let work = DispatchWorkItem(block: show)
@@ -891,6 +903,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     func reader(_ view: ReaderView, selectionChanged note: MathNote?) {
         notesPanel.select(note)
+        // One active comment at a time: a pinned peek of another note goes away.
+        if note != nil, peekPinned { hidePeek() }
     }
 
     func readerDidScroll(_ view: ReaderView) { hidePeek() }
@@ -1164,9 +1178,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             reader.highlightedSelections = nil
             pageChanged()
             endSearchSidebar()
+            reader.clearSelection()
             if let hit, let page = hit.pages.first {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
                     self?.scrollToShow(hit.bounds(for: page), on: page)
+                    self?.pageChanged()
                 }
             }
             return

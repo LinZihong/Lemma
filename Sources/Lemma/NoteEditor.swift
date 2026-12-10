@@ -540,7 +540,7 @@ final class NoteEditSession {
     /// Decided once per session so the slip never jumps while you type.
     private enum SlipPlacement { case left, right, below }
     private var placement: SlipPlacement?
-    private var slipTop: CGFloat?
+    private var anchorTop: CGFloat?
 
     func position(animated: Bool) {
         guard let reader, let page = note.page else { return }
@@ -579,16 +579,29 @@ final class NoteEditSession {
             let top = flipped ? cardTop + drop : cardTop - drop
             slipFrame.origin.y = flipped ? top : top - h
         case .below:
-            // The slip's top stays where it was, moving down only if the growing card would reach it.
             let cardBottom = flipped ? cardFrame.maxY : cardFrame.minY
             let wanted = flipped ? cardBottom + 8 : cardBottom - 8
-            if let t = slipTop { slipTop = flipped ? max(t, wanted) : min(t, wanted) } else { slipTop = wanted }
             slipFrame.origin.x = cardFrame.minX + reserved - w > visible.minX && cardFrame.midX > reader.bounds.midX
                 ? cardFrame.minX + reserved - w : cardFrame.minX
-            slipFrame.origin.y = flipped ? slipTop! : slipTop! - h
+            slipFrame.origin.y = flipped ? wanted : wanted - h
         }
         slipFrame.origin.x = min(max(slipFrame.minX, visible.minX), visible.maxX - slipFrame.width)
-        slipFrame.origin.y = min(max(slipFrame.minY, visible.minY), visible.maxY - h)
+        // Kept inside the window when editing begins; after that its top edge keeps the same
+        // distance from the card's top, so scrolling takes the slip away with its passage and
+        // the slip only ever grows downward.
+        let slipTopEdge = flipped ? slipFrame.minY : slipFrame.maxY
+        if anchorTop == nil {
+            slipFrame.origin.y = min(max(slipFrame.minY, visible.minY), visible.maxY - h)
+            anchorTop = (flipped ? slipFrame.minY : slipFrame.maxY) - cardTop
+        } else if let off = anchorTop {
+            var top = cardTop + off
+            if placement == .below {
+                // Never let the growing card run under the slip.
+                top = flipped ? max(top, slipTopEdge) : min(top, slipTopEdge)
+                anchorTop = top - cardTop
+            }
+            slipFrame.origin.y = flipped ? top : top - h
+        }
         let oldCard = card.frame, oldSlip = slip.frame
         card.frame = cardFrame
         slip.frame = slipFrame

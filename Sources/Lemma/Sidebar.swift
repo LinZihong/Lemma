@@ -658,6 +658,9 @@ final class NotesInspectorController: NSViewController, NSTableViewDataSource, N
     /// The selected row shows its whole note; others show their first lines.
     private var expanded: ObjectIdentifier?
 
+    /// A light selection tint, so the typeset notes keep their ink.
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { NotesRowView() }
+
     func tableViewSelectionDidChange(_ notification: Notification) {
         let row = table.selectedRow
         let new = row >= 0 && row < items.count ? ObjectIdentifier(items[row].annotation) : nil
@@ -872,5 +875,19 @@ final class AppearanceView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         onChange?()
+    }
+}
+
+
+/// Selected Notes rows get a soft accent wash instead of the saturated fill,
+/// so dark typeset math stays legible and labels keep their normal colours.
+final class NotesRowView: NSTableRowView {
+    override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
+
+    override func drawSelection(in dirtyRect: NSRect) {
+        let r = bounds.insetBy(dx: 6, dy: 1)
+        let path = NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8)
+        NSColor.controlAccentColor.withAlphaComponent(isEmphasized ? 0.16 : 0.10).setFill()
+        path.fill()
     }
 }
