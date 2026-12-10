@@ -1,0 +1,34 @@
+\documentclass[11pt]{amsart}
+\usepackage{amssymb,hyperref}
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\title{On the Distribution of Small Gaps Between Primes}
+\author{A. N. Author}
+\begin{document}
+\begin{abstract}
+We revisit the Selberg sieve and give a self-contained account of bounded gaps between consecutive primes. Along the way we record several estimates for sums of multiplicative functions in arithmetic progressions.
+\end{abstract}
+\maketitle
+\section{Introduction}
+Let $p_n$ denote the $n$-th prime. The prime number theorem shows that the average gap $p_{n+1}-p_n$ is about $\log p_n$. Our main result is the following.
+\begin{theorem}\label{thm:main}
+We have $\liminf_{n\to\infty}(p_{n+1}-p_n) < \infty$. More precisely, for every admissible $k$-tuple $\mathcal H = \{h_1,\dots,h_k\}$ with $k \ge 105$, there are infinitely many $n$ such that at least two of $n+h_1,\dots,n+h_k$ are prime.
+\end{theorem}
+The proof rests on the weighted sum
+\[ S = \sum_{N\le n<2N} \Big(\sum_{i=1}^k \mathbf 1_{\mathbb P}(n+h_i) - \rho\Big) w_n, \qquad w_n = \Big(\sum_{d_i\mid n+h_i} \lambda_{d_1,\dots,d_k}\Big)^2 . \]
+\section{Preliminaries}
+For $q\ge1$ and $(a,q)=1$ write $\pi(x;q,a)$ for the number of primes $p\le x$ with $p\equiv a \pmod q$.
+\begin{lemma}[Bombieri--Vinogradov]
+For every $A>0$ there is $B=B(A)$ such that
+\[ \sum_{q\le x^{1/2}(\log x)^{-B}} \max_{(a,q)=1}\Big|\pi(x;q,a)-\frac{\pi(x)}{\varphi(q)}\Big| \ll_A \frac{x}{(\log x)^A}. \]
+\end{lemma}
+\begin{proof}
+This is classical; see Davenport, Chapter 28. The key input is the large sieve inequality
+\[ \sum_{q\le Q}\frac{q}{\varphi(q)}\sideset{}{^*}\sum_{\chi \bmod q}\Big|\sum_{n\le N} a_n\chi(n)\Big|^2 \le (N+Q^2)\sum_{n\le N}|a_n|^2. \qedhere\]
+\end{proof}
+Let $F$ be a smooth function supported on $\{(t_1,\dots,t_k)\in[0,1]^k : \sum_i t_i\le 1\}$ and set
+\[ I_k(F) = \int_0^1\!\!\cdots\!\int_0^1 F(t_1,\dots,t_k)^2\,dt_1\cdots dt_k . \]
+Then the ratio $J_k(F)/I_k(F)$ governs the number of primes in the tuple, and one needs it to exceed $4/k$.
+\section{The main estimate}
+We now choose $\lambda_{d_1,\dots,d_k}$ as in Maynard's construction and evaluate the sums $S_1$ and $S_2$ separately, using the Bombieri--Vinogradov theorem with level $\vartheta<1/2$.
+\end{document}

@@ -1,0 +1,4 @@
+.build/
+build/
+mathjax/node_modules/
+.DS_Store
