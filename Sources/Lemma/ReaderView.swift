@@ -1,5 +1,6 @@
 import AppKit
 import PDFKit
+import QuartzCore
 
 protocol ReaderViewDelegate: AnyObject {
     func reader(_ view: ReaderView, placeNoteAt point: CGPoint, on page: PDFPage)
@@ -14,6 +15,8 @@ protocol ReaderViewDelegate: AnyObject {
     /// A click landed on the page; finish any comment being written.
     func readerWillHandleClick(_ view: ReaderView)
     func readerDidScroll(_ view: ReaderView)
+    /// About to follow an internal link (so Back becomes meaningful).
+    func readerWillFollowLink(_ view: ReaderView)
     func readerContextMenu(_ view: ReaderView, for note: MathNote?, at point: CGPoint, on page: PDFPage?) -> [NSMenuItem]
 }
 
@@ -49,8 +52,27 @@ final class ReaderView: PDFView {
     /// anything placed inside the PDFView itself. Same frame as the reader.
     weak var overlayHost: NSView?
     var overlayParent: NSView { overlayHost ?? self }
+    /// Where page-attached comment views live: PDFKit's scrolling document view.
+    var pageLayer: NSView { documentView ?? overlayParent }
     /// Crisp, immediate on-screen drawing of every comment.
     private(set) lazy var notesLayer = NoteOverlays(reader: self)
+
+    /// The part of the reader not under the glass toolbar (pages scroll beneath it).
+    var clearRect: CGRect {
+        guard let window else { return bounds }
+        let inWindow = convert(bounds, to: nil)
+        let top = max(0, inWindow.maxY - window.contentLayoutRect.maxY)
+        var r = bounds
+        if isFlipped { r.origin.y += top }
+        r.size.height -= top
+        return r
+    }
+
+    func updateOverlayEdge() {
+        guard let host = overlayHost as? OverlayHost else { return }
+        host.topInset = bounds.height - clearRect.height
+        host.updateEdgeMask()
+    }
 
     override func annotationsChanged(on page: PDFPage) {
         super.annotationsChanged(on: page)
@@ -135,6 +157,9 @@ final class ReaderView: PDFView {
             if let (a, fp) = foreignComment(at: event.locationInWindow), a.type == "Text" {
                 noteDelegate?.reader(self, hoverForeign: a, on: fp, pinned: true)
                 return
+            }
+            if let page, let link = page.annotation(at: pp), link.type == "Link", ReaderView.internalDestination(of: link) != nil {
+                noteDelegate?.readerWillFollowLink(self)
             }
             super.mouseDown(with: event)
             return
@@ -265,6 +290,30 @@ final class ReaderView: PDFView {
 /// Transparent, click-through layer over the reader; only its interactive
 /// children (the source slip) receive events.
 final class OverlayHost: NSView {
+    private let edgeMask = CAGradientLayer()
+
+    /// Height of the glass toolbar over the top of the reader (set by the reader).
+    var topInset: CGFloat = 0
+    private var maskedFor: (CGFloat, CGSize) = (-1, .zero)
+
+    /// Comments pass under the glass toolbar softly, as the page does.
+    func updateEdgeMask() {
+        wantsLayer = true
+        guard let layer, maskedFor != (topInset, bounds.size) else { return }
+        maskedFor = (topInset, bounds.size)
+        let inset = topInset
+        guard inset > 0, bounds.height > 0 else { layer.mask = nil; return }
+        edgeMask.frame = bounds
+        // y-up: fully visible below the toolbar, fading out across its lower part.
+        let fadeStart = (bounds.height - inset) / bounds.height
+        let fadeEnd = min(1, (bounds.height - inset * 0.35) / bounds.height)
+        edgeMask.colors = [NSColor.black.cgColor, NSColor.black.cgColor, NSColor.black.withAlphaComponent(0).cgColor]
+        edgeMask.locations = [0, NSNumber(value: Double(fadeStart)), NSNumber(value: Double(fadeEnd))]
+        edgeMask.startPoint = CGPoint(x: 0.5, y: 0)
+        edgeMask.endPoint = CGPoint(x: 0.5, y: 1)
+        layer.mask = edgeMask
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if ProcessInfo.processInfo.environment["LEMMA_DEBUG_OVERLAY"] != nil {

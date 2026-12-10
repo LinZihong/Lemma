@@ -363,7 +363,7 @@ enum NoteItem {
 }
 
 final class NotesInspectorController: NSViewController, NSTableViewDataSource, NSTableViewDelegate,
-                                      NSSearchFieldDelegate {
+                                      NSSearchFieldDelegate, NSMenuDelegate {
     weak var pdfView: ReaderView?
     var onSelect: ((NoteItem) -> Void)?
     var onEdit: ((NoteItem) -> Void)?
@@ -400,6 +400,9 @@ final class NotesInspectorController: NSViewController, NSTableViewDataSource, N
         table.target = self
         table.action = #selector(clicked)
         table.doubleAction = #selector(doubleClicked)
+        let rowMenu = NSMenu()
+        rowMenu.delegate = self
+        table.menu = rowMenu
         table.usesAutomaticRowHeights = true
         table.backgroundColor = .clear
         table.intercellSpacing = NSSize(width: 0, height: 2)
@@ -517,7 +520,12 @@ final class NotesInspectorController: NSViewController, NSTableViewDataSource, N
 
     private func applyFilter() {
         let q = filter.stringValue.trimmingCharacters(in: .whitespaces)
-        items = q.isEmpty ? all : all.filter { $0.text.localizedCaseInsensitiveContains(q) }
+        // Match what the row shows: the note, the passage it quotes, and who wrote it.
+        items = q.isEmpty ? all : all.filter { item in
+            var hay = item.text + " " + (item.annotation.userName ?? "")
+            if case .lemma(let n) = item, let p = passage(of: n) { hay += " " + p }
+            return hay.localizedCaseInsensitiveContains(q)
+        }
         table.reloadData()
         let n = all.count
         filter.placeholderString = n == 0 ? "Filter notes" : (n == 1 ? "Filter 1 note" : "Filter \(n) notes")
@@ -647,6 +655,19 @@ final class NotesInspectorController: NSViewController, NSTableViewDataSource, N
     /// Every note typeset afresh at the list's width and one size, in the
     /// list's own ink, with a thin spine in its colour (dashed for notes
     /// written in other readers). `$…$` in a Preview or Acrobat note is real math here.
+    /// The selected row shows its whole note; others show their first lines.
+    private var expanded: ObjectIdentifier?
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        let row = table.selectedRow
+        let new = row >= 0 && row < items.count ? ObjectIdentifier(items[row].annotation) : nil
+        guard new != expanded else { return }
+        let rows = IndexSet(items.indices.filter { [expanded, new].contains(ObjectIdentifier(items[$0].annotation)) })
+        expanded = new
+        table.reloadData(forRowIndexes: rows, columnIndexes: [0])
+        NSAnimationContext.runAnimationGroup { _ in table.noteHeightOfRows(withIndexesChanged: rows) }
+    }
+
     private func typeset(_ item: NoteItem, width: CGFloat, spine: NSColor?) -> NSImage {
         let text = item.text
         let key = ObjectIdentifier(item.annotation)
@@ -660,7 +681,7 @@ final class NotesInspectorController: NSViewController, NSTableViewDataSource, N
             layoutCache[key] = (cacheText, maxW, layout)
         }
         // Long notes show their first few lines; the page has the rest.
-        let maxHeight = fs * 1.35 * 7
+        let maxHeight = expanded == key ? CGFloat.greatestFiniteMagnitude : fs * 1.35 * 7
         let fullHeight = max(layout.size.height, fs * 1.2) + 4
         let truncated = fullHeight > maxHeight
         let size = NSSize(width: max(layout.size.width, 20) + indent + 2, height: min(fullHeight, maxHeight))
@@ -718,6 +739,36 @@ final class NotesInspectorController: NSViewController, NSTableViewDataSource, N
 
     @objc private func macrosClicked() { onEditMacros?(macrosButton) }
     func openMacros() { onEditMacros?(macrosButton) }
+
+    /// Right-click a row: the actions that row allows, named for what they do.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let row = table.clickedRow
+        guard row >= 0, row < items.count else { return }
+        func add(_ title: String, _ sel: Selector) {
+            let it = NSMenuItem(title: title, action: sel, keyEquivalent: "")
+            it.target = self
+            it.tag = row
+            menu.addItem(it)
+        }
+        switch items[row] {
+        case .lemma(let n):
+            add("Edit Comment", #selector(editRow(_:)))
+            add(n.isFolded ? "Unfold on Page" : "Fold on Page", #selector(foldRow(_:)))
+        case .foreign:
+            add("Convert to Lemma Comment", #selector(editRow(_:)))
+        }
+    }
+
+    @objc private func editRow(_ sender: NSMenuItem) {
+        guard sender.tag < items.count else { return }
+        onEdit?(items[sender.tag])
+    }
+
+    @objc private func foldRow(_ sender: NSMenuItem) {
+        guard sender.tag < items.count, case .lemma(let n) = items[sender.tag] else { return }
+        onToggleFold?(n)
+    }
 
     @objc private func convertClicked(_ sender: NSButton) {
         guard sender.tag < items.count else { return }

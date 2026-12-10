@@ -61,17 +61,19 @@ final class NoteOverlays {
     /// Creates, places and removes note views for the pages on screen.
     func sync(animated: Bool = false) {
         guard let reader, let doc = reader.document else { return }
-        let host = reader.overlayParent
+        reader.updateOverlayEdge()
+        // Page-attached views live in PDFKit's own scrolling document view: they scroll with
+        // the page natively and pass under the glass toolbar exactly as the paper does.
+        let host = reader.pageLayer
         var seen = Set<ObjectIdentifier>()
-        let visible = reader.bounds.insetBy(dx: -40, dy: -40)
+        let visible = host.convert(reader.bounds, from: reader).insetBy(dx: -40, dy: -40)
         var previous: NoteView?
         if !reader.notesHidden {
             for page in reader.visiblePages {
                 guard doc.index(for: page) != NSNotFound else { continue }
                 // The exact page-to-view mapping (zoom, scroll and any /Rotate), from three points.
-                let o = reader.convert(CGPoint.zero, from: page)
-                let ex = reader.convert(CGPoint(x: 1, y: 0), from: page)
-                let ey = reader.convert(CGPoint(x: 0, y: 1), from: page)
+                func toHost(_ p: CGPoint) -> CGPoint { host.convert(reader.convert(p, from: page), from: reader) }
+                let o = toHost(.zero), ex = toHost(CGPoint(x: 1, y: 0)), ey = toHost(CGPoint(x: 0, y: 1))
                 let map = CGAffineTransform(a: ex.x - o.x, b: ex.y - o.y, c: ey.x - o.x, d: ey.y - o.y, tx: o.x, ty: o.y)
                 // Text boxes from other apps that contain LaTeX are typeset in place.
                 for a in page.annotations where a.type == "FreeText" && !(a is MathNote) && ForeignTextView.hasMath(a.contents) {
@@ -81,7 +83,7 @@ final class NoteOverlays {
                     seen.insert(id)
                     let v = foreignViews[id] ?? {
                         let v = ForeignTextView(annotation: a)
-                        host.addSubview(v, positioned: .below, relativeTo: host.subviews.first)
+                        host.addSubview(v)
                         foreignViews[id] = v
                         return v
                     }()
@@ -95,7 +97,7 @@ final class NoteOverlays {
                     seen.insert(id)
                     let v = stickyViews[id] ?? {
                         let v = StickyMarkView(annotation: a)
-                        host.addSubview(v, positioned: .below, relativeTo: host.subviews.first)
+                        host.addSubview(v)
                         stickyViews[id] = v
                         return v
                     }()
@@ -116,7 +118,7 @@ final class NoteOverlays {
                     // editing card, slip or peek.
                     if view.superview !== host {
                         if let previous { host.addSubview(view, positioned: .above, relativeTo: previous) }
-                        else { host.addSubview(view, positioned: .below, relativeTo: host.subviews.first) }
+                        else { host.addSubview(view) }
                     } else if let previous, let i = host.subviews.firstIndex(of: view),
                               let j = host.subviews.firstIndex(of: previous), i < j {
                         host.addSubview(view, positioned: .above, relativeTo: previous)
@@ -150,16 +152,21 @@ final class NoteOverlays {
         }
         let marks = page.annotations.filter { !($0 is MathNote) && ($0.value(forAnnotationKey: MathNote.linkKey) as? String) == link }
         guard !marks.isEmpty else { linkView?.removeFromSuperview(); linkView = nil; return }
-        let host = reader.overlayParent
+        let host = reader.pageLayer
         let v = linkView ?? {
             let v = PassageLinkView()
-            host.addSubview(v, positioned: .below, relativeTo: host.subviews.first)
+            host.addSubview(v)
             linkView = v
             return v
         }()
-        v.frame = host.bounds
-        v.passage = marks.map { reader.convert($0.bounds, from: page) }
-        v.card = reader.convert(note.bounds, from: page)
+        func toHost(_ r: CGRect) -> CGRect { host.convert(reader.convert(r, from: page), from: reader) }
+        let passage = marks.map { toHost($0.bounds) }
+        let card = toHost(note.bounds)
+        let frame = passage.reduce(card) { $0.union($1) }.insetBy(dx: -6, dy: -6).integral
+        v.frame = frame
+        let local = Coordinates.hostToLocal(frame: frame, hostFlipped: host.isFlipped)
+        v.passage = passage.map { $0.applying(local) }
+        v.card = card.applying(local)
         v.needsDisplay = true
     }
 
@@ -231,8 +238,9 @@ final class NoteView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         ctx.saveGState()
-        // Page coordinates → this view: the page mapping, shifted to the view's origin.
-        ctx.concatenate(map.concatenating(CGAffineTransform(translationX: -frame.minX, y: -frame.minY)))
+        // Page coordinates → this view: the page mapping, then host → local.
+        let toLocal = Coordinates.hostToLocal(frame: frame, hostFlipped: superview?.isFlipped ?? false)
+        ctx.concatenate(map.concatenating(toLocal))
         let rect = note.bounds
         if note.isFolded {
             MathNote.drawMark(color: note.noteColor, in: ctx, rect: rect, selected: false, fontSize: note.fontSize)
@@ -243,8 +251,7 @@ final class NoteView: NSView {
         ctx.restoreGState()
         // Selection: a thin ring in the system accent colour, on screen only (never baked).
         if note.isSelectedInView {
-            let r = rect.applying(map.concatenating(CGAffineTransform(translationX: -frame.minX, y: -frame.minY)))
-                .insetBy(dx: -2.5, dy: -2.5)
+            let r = rect.applying(map.concatenating(toLocal)).insetBy(dx: -2.5, dy: -2.5)
             let radius: CGFloat = note.isFolded ? 4 : 5
             ctx.addPath(CGPath(roundedRect: r, cornerWidth: radius, cornerHeight: radius, transform: nil))
             ctx.setStrokeColor(NSColor.controlAccentColor.withAlphaComponent(0.9).cgColor)
@@ -296,7 +303,7 @@ final class ForeignTextView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext, let layout else { return }
         ctx.saveGState()
-        ctx.concatenate(map.concatenating(CGAffineTransform(translationX: -frame.minX, y: -frame.minY)))
+        ctx.concatenate(map.concatenating(Coordinates.hostToLocal(frame: frame, hostFlipped: superview?.isFlipped ?? false)))
         let b = annotation.bounds
         ctx.clip(to: b)
         // Cover PDFKit's plain-text rendering with the box's own background.
@@ -379,5 +386,15 @@ final class StickyMarkView: NSView {
             ctx.addLine(to: CGPoint(x: slip.minX + side * 0.2 + slip.width * f, y: y))
         }
         ctx.strokePath()
+    }
+}
+
+
+enum Coordinates {
+    /// From a superview's coordinates to an unflipped view's own, given the view's frame.
+    static func hostToLocal(frame: CGRect, hostFlipped: Bool) -> CGAffineTransform {
+        hostFlipped
+            ? CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: -frame.minX, ty: frame.maxY)
+            : CGAffineTransform(translationX: -frame.minX, y: -frame.minY)
     }
 }

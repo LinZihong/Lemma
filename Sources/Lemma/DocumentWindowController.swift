@@ -132,7 +132,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         nc.addObserver(forName: .PDFViewScaleChanged, object: reader, queue: .main) { [weak self] _ in self?.hidePeek() }
         nc.addObserver(forName: .PDFViewChangedHistory, object: reader, queue: .main) { [weak self] _ in
             guard let self, let item = self.historyItem else { return }
-            let show = self.reader.canGoBack
+            if !self.reader.canGoBack { self.followedLink = false }
+            let show = self.followedLink && self.reader.canGoBack
             if item.isHidden == show { item.isHidden = !show }
         }
     }
@@ -440,7 +441,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     /// The linked highlight carries the comment text too, so readers that list
     /// highlights (Preview, Acrobat, Skim) show what was said about the passage.
     private func syncHighlightText(of note: MathNote) {
-        for (h, _) in linkedHighlights(of: note) { h.contents = note.source }
+        // The highlight gets the comment's text when the file is written (LemmaDocument.data).
     }
 
     /// Turns a comment written in another reader into a typeset Lemma comment.
@@ -659,7 +660,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         let tl = note.openTopLeft ?? note.topLeft
         var f = reader.convert(CGRect(x: tl.x, y: tl.y - card.cardSize.height,
                                       width: card.cardSize.width, height: card.cardSize.height), from: page).integral
-        let safe = reader.safeAreaRect.insetBy(dx: 6, dy: 6)
+        let safe = reader.clearRect.insetBy(dx: 6, dy: 6)
         f.origin.x = max(safe.minX, min(f.minX, safe.maxX - f.width))
         f.origin.y = max(safe.minY, min(f.minY, safe.maxY - f.height))
         card.frame = f
@@ -737,7 +738,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         let topLeft = a.type == "Text" ? CGPoint(x: b.maxX + 4, y: b.maxY) : CGPoint(x: b.minX, y: b.minY - 4)
         var f = reader.convert(CGRect(x: topLeft.x, y: topLeft.y - card.cardSize.height,
                                       width: card.cardSize.width, height: card.cardSize.height), from: page).integral
-        let safe = reader.safeAreaRect.insetBy(dx: 6, dy: 6)
+        let safe = reader.clearRect.insetBy(dx: 6, dy: 6)
         f.origin.x = max(safe.minX, min(f.minX, safe.maxX - f.width))
         f.origin.y = max(safe.minY, min(f.minY, safe.maxY - f.height))
         card.frame = f
@@ -793,12 +794,12 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     private func scrollToShow(_ rect: CGRect, on page: PDFPage) {
         guard let doc = reader.documentView else { return }
         var r = reader.convert(rect, from: page)
-        let topInset = reader.bounds.maxY - reader.safeAreaRect.maxY
+        let topInset = reader.bounds.maxY - reader.clearRect.maxY
         r = r.insetBy(dx: -16, dy: -16)
         r.size.height += reader.isFlipped ? 0 : topInset
         if reader.isFlipped { r.origin.y -= topInset; r.size.height += topInset }
         // Already in view: don't move the page at all.
-        if reader.safeAreaRect.insetBy(dx: 0, dy: 8).contains(reader.convert(rect, from: page)) { return }
+        if reader.clearRect.insetBy(dx: 0, dy: 8).contains(reader.convert(rect, from: page)) { return }
         doc.scrollToVisible(doc.convert(r, from: reader))
     }
 
@@ -893,6 +894,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     }
 
     func readerDidScroll(_ view: ReaderView) { hidePeek() }
+
+    /// Back is about references: it appears once you have followed a link in the paper.
+    private var followedLink = false
+    func readerWillFollowLink(_ view: ReaderView) { followedLink = true }
 
     func readerWillHandleClick(_ view: ReaderView) {
         session?.close()
@@ -1096,19 +1101,31 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     /// Writes every comment, in reading order, as Markdown with LaTeX math.
     @objc func exportNotes(_ sender: Any?) {
         guard let window, let doc = reader.document else { return }
-        let notes = allNotes.sorted { $0.ordinal < $1.ordinal }
-        guard !notes.isEmpty else { NSSound.beep(); return }
+        // Everything the Notes panel shows, in the same reading order, other people's notes included.
+        let items = readingOrder
+        guard !items.isEmpty else { NSSound.beep(); return }
         let title = lemmaDocument?.displayName ?? "Notes"
         var md = "# Notes on \(title)\n\n"
-        for n in notes {
-            let idx = n.page.map { doc.index(for: $0) + 1 } ?? 0
-            let label = n.page?.label.flatMap { $0.isEmpty ? nil : $0 } ?? "\(idx)"
+        for item in items {
+            guard let page = item.page else { continue }
+            let idx = doc.index(for: page) + 1
+            let label = page.label.flatMap { $0.isEmpty ? nil : $0 } ?? "\(idx)"
+            var heading = "## Page \(label)"
             var quote = ""
-            if let (h, p) = linkedHighlights(of: n).first,
+            var marked: PDFAnnotation?
+            switch item {
+            case .lemma(let n):
+                marked = linkedHighlights(of: n).first?.0
+                if let who = n.userName, !who.isEmpty, who != Settings.authorName { heading += " — \(who)" }
+            case .foreign(let a, _):
+                if a.type != "Text" && a.type != "FreeText" { marked = a }
+                heading += " — \(a.userName?.isEmpty == false ? a.userName! : "Someone")"
+            }
+            if let h = marked, let p = h.page,
                let s = p.selection(for: h.bounds)?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
                 quote = "> " + s.replacingOccurrences(of: "\n", with: " ") + "\n\n"
             }
-            md += "## Page \(label)\n\n\(quote)\(n.source)\n\n"
+            md += "\(heading)\n\n\(quote)\(item.text)\n\n"
         }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = ((title as NSString).deletingPathExtension) + " — notes.md"
@@ -1141,10 +1158,17 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         guard let doc = reader.document else { return }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if q.isEmpty {
+            // Keep the match you were on in view as the results close and the page widens.
+            let hit = searchResults.indices.contains(searchIndex) ? searchResults[searchIndex] : nil
             searchResults = []; lastQuery = ""
             reader.highlightedSelections = nil
             pageChanged()
             endSearchSidebar()
+            if let hit, let page = hit.pages.first {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    self?.scrollToShow(hit.bounds(for: page), on: page)
+                }
+            }
             return
         }
         if q != lastQuery {
@@ -1228,9 +1252,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         case #selector(editSelectedComment(_:)), #selector(deleteSelectedComment(_:)),
              #selector(toggleFoldSelected(_:)), #selector(foldSelected(_:)), #selector(unfoldSelected(_:)):
             return reader.selectedNote != nil
-        case #selector(foldAll(_:)), #selector(unfoldAll(_:)), #selector(nextComment(_:)),
-             #selector(previousComment(_:)), #selector(exportNotes(_:)):
+        case #selector(foldAll(_:)), #selector(unfoldAll(_:)):
             return !allNotes.isEmpty
+        case #selector(nextComment(_:)), #selector(previousComment(_:)), #selector(exportNotes(_:)):
+            return !readingOrder.isEmpty
         case #selector(highlightSelection(_:)), #selector(useSelectionForFind(_:)):
             return !(reader.currentSelection?.string ?? "").isEmpty
         case #selector(findNext(_:)), #selector(findPrevious(_:)):

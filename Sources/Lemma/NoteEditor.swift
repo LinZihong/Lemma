@@ -70,7 +70,8 @@ final class CardOverlayView: NSView {
 final class SourceSlip: NSGlassEffectView, NSTextViewDelegate {
     let textView = LaTeXTextView()
     private let scroll = NSScrollView()
-    private let caption = NSTextField(labelWithString: "")
+    private let caption = NSTextField(wrappingLabelWithString: "")
+    private var captionHeight: NSLayoutConstraint!
     private let hint = NSTextField(labelWithString: "⌘↩")
     private var swatches: [NSButton] = []
     private var textHeight: NSLayoutConstraint!
@@ -140,8 +141,8 @@ final class SourceSlip: NSGlassEffectView, NSTextViewDelegate {
 
         caption.font = .systemFont(ofSize: 11)
         caption.textColor = .secondaryLabelColor
-        caption.lineBreakMode = .byTruncatingTail
-        caption.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        caption.maximumNumberOfLines = 3
+        caption.isSelectable = true
         hint.font = .systemFont(ofSize: 11, weight: .medium)
         hint.textColor = .tertiaryLabelColor
         hint.toolTip = "Press ⌘↩ or Esc to finish"
@@ -154,20 +155,25 @@ final class SourceSlip: NSGlassEffectView, NSTextViewDelegate {
         done.keyEquivalent = ""
         done.refusesFirstResponder = true
 
-        let footer = NSStackView(views: [colors, caption, NSView(), hint, done])
+        let footer = NSStackView(views: [colors, NSView(), hint, done])
         footer.spacing = 8
         footer.alignment = .centerY
-        for v in [scroll, footer] as [NSView] {
+        for v in [scroll, caption, footer] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(v)
         }
         textHeight = scroll.heightAnchor.constraint(equalToConstant: 44)
+        captionHeight = caption.heightAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: content.topAnchor, constant: 10),
             scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
             scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
             textHeight,
-            footer.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 6),
+            caption.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 2),
+            caption.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 15),
+            caption.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
+            captionHeight,
+            footer.topAnchor.constraint(equalTo: caption.bottomAnchor, constant: 4),
             footer.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
             footer.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
             footer.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -9),
@@ -183,14 +189,23 @@ final class SourceSlip: NSGlassEffectView, NSTextViewDelegate {
 
     static let mono = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
 
-    var preferredHeight: CGFloat { textHeight.constant + 10 + 6 + 22 + 9 }
+    var preferredHeight: CGFloat { textHeight.constant + 10 + 2 + captionHeight.constant + 4 + 22 + 9 }
+
+    /// Called when the caption appears or goes, so the session can re-place the slip.
+    var onCaptionChange: (() -> Void)?
 
     func setCaption(_ text: String?) {
         if (text ?? "") == caption.stringValue { return }
         caption.stringValue = text ?? ""
         caption.toolTip = text
         hint.isHidden = text != nil
+        // The whole message, wrapped, on its own line under the source.
+        let width = self.width - 27
+        let h = text == nil ? 0 : ceil(caption.attributedStringValue.boundingRect(
+            with: NSSize(width: width, height: 100), options: [.usesLineFragmentOrigin]).height) + 2
+        captionHeight.constant = min(h, 48)
         if text != nil { Fade.in(caption, duration: 0.15) }
+        onCaptionChange?()
     }
 
     func setColor(_ color: NoteColor) {
@@ -405,6 +420,7 @@ final class NoteEditSession {
         slip = SourceSlip(source: note.source, color: note.noteColor)
         slip.onText = { [weak self] text in self?.textChanged(text) }
         slip.onDone = { [weak self] in self?.close() }
+        slip.onCaptionChange = { [weak self] in self?.position(animated: false) }
         slip.textView.onRevert = { [weak self] in
             guard let self else { return }
             self.slip.textView.string = self.originalSource
@@ -522,8 +538,9 @@ final class NoteEditSession {
     }
 
     /// Decided once per session so the slip never jumps while you type.
-    private var slipOnRight: Bool?
-    private var slipBelow: Bool?
+    private enum SlipPlacement { case left, right, below }
+    private var placement: SlipPlacement?
+    private var slipTop: CGFloat?
 
     func position(animated: Bool) {
         guard let reader, let page = note.page else { return }
@@ -537,16 +554,39 @@ final class NoteEditSession {
         let w = min(SourceSlip.width, max(300, reserved + 12))
         if slip.width != w { slip.width = w }
         // The toolbar floats over the top of the reader; keep clear of it.
-        let visible = reader.safeAreaRect.insetBy(dx: 8, dy: 8)
+        let visible = reader.clearRect.insetBy(dx: 8, dy: 8)
         let h = slip.preferredHeight
-        if slipOnRight == nil { slipOnRight = cardFrame.midX > reader.bounds.midX }
-        let x = slipOnRight! ? cardFrame.minX + reserved - w : cardFrame.minX
-        var slipFrame = CGRect(x: x, y: 0, width: w, height: h)
+        // Where the slip lives is decided once. Beside a margin card is best: its first line then
+        // never moves, however tall the typeset card grows. Two lines below the card's top, so
+        // the passage being annotated stays visible.
         let flipped = reader.isFlipped
-        let belowY = flipped ? cardFrame.maxY + 8 : cardFrame.minY - 8 - h
-        let aboveY = flipped ? cardFrame.minY - 8 - h : cardFrame.maxY + 8
-        if slipBelow == nil { slipBelow = flipped ? belowY + h <= visible.maxY : belowY >= visible.minY }
-        slipFrame.origin.y = slipBelow! ? belowY : aboveY
+        let cardTop = flipped ? cardFrame.minY : cardFrame.maxY
+        if placement == nil {
+            let gap: CGFloat = 12
+            if cardFrame.midX > reader.bounds.midX && cardFrame.minX - gap - w >= visible.minX {
+                placement = .left
+            } else if cardFrame.midX <= reader.bounds.midX && cardFrame.minX + reserved + gap + w <= visible.maxX {
+                placement = .right
+            } else {
+                placement = .below
+            }
+        }
+        var slipFrame = CGRect(x: 0, y: 0, width: w, height: h)
+        let drop = note.fontSize * 2.8 * zoom
+        switch placement! {
+        case .left, .right:
+            slipFrame.origin.x = placement == .left ? cardFrame.minX - 12 - w : cardFrame.minX + reserved + 12
+            let top = flipped ? cardTop + drop : cardTop - drop
+            slipFrame.origin.y = flipped ? top : top - h
+        case .below:
+            // The slip's top stays where it was, moving down only if the growing card would reach it.
+            let cardBottom = flipped ? cardFrame.maxY : cardFrame.minY
+            let wanted = flipped ? cardBottom + 8 : cardBottom - 8
+            if let t = slipTop { slipTop = flipped ? max(t, wanted) : min(t, wanted) } else { slipTop = wanted }
+            slipFrame.origin.x = cardFrame.minX + reserved - w > visible.minX && cardFrame.midX > reader.bounds.midX
+                ? cardFrame.minX + reserved - w : cardFrame.minX
+            slipFrame.origin.y = flipped ? slipTop! : slipTop! - h
+        }
         slipFrame.origin.x = min(max(slipFrame.minX, visible.minX), visible.maxX - slipFrame.width)
         slipFrame.origin.y = min(max(slipFrame.minY, visible.minY), visible.maxY - h)
         let oldCard = card.frame, oldSlip = slip.frame

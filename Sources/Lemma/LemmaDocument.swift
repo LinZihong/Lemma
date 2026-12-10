@@ -25,6 +25,7 @@ final class LemmaDocument: NSDocument {
         readOnlyReason = LemmaDocument.readOnlyReason(for: doc)
         let editedElsewhere = readOnlyReason == nil ? LemmaDocument.adoptLemmaNotes(in: doc) : false
         pdf = doc
+        if readOnlyReason == nil { clearLinkedHighlightText() }
         // Typeset again with this paper's own macros, now that the notes know their document.
         if !PaperMacros.get(doc).isEmpty { MathNote.withoutNotifications { allNotes.forEach { $0.relayout() } } }
         renumber()
@@ -115,6 +116,7 @@ final class LemmaDocument: NSDocument {
             notes.forEach { $0.invalidateAppearance() }
         }
         defer {
+            clearLinkedHighlightText()
             MathNote.withoutNotifications {
                 notes.forEach { $0.bakes = false }
                 notes.forEach { $0.invalidateAppearance() }
@@ -149,6 +151,18 @@ final class LemmaDocument: NSDocument {
         for i in 0..<pdf.pageCount {
             for a in pdf.page(at: i)?.annotations ?? [] where !(a is MathNote) {
                 if let l = a.value(forAnnotationKey: MathNote.linkKey) as? String, let t = text[l], a.contents != t { a.contents = t }
+            }
+        }
+    }
+
+    /// On screen the comment already speaks for its highlight; PDFKit would draw a second
+    /// note badge for a highlight with text, so the text lives only in the saved file.
+    func clearLinkedHighlightText() {
+        guard let pdf else { return }
+        for i in 0..<pdf.pageCount {
+            for a in pdf.page(at: i)?.annotations ?? [] where !(a is MathNote)
+                && a.value(forAnnotationKey: MathNote.linkKey) != nil && !(a.contents ?? "").isEmpty {
+                a.contents = nil
             }
         }
     }
