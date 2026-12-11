@@ -53,13 +53,40 @@ enum Settings {
         }.joined(separator: "\n")
     }
 
+    enum ProseFont: String, CaseIterable {
+        case system, newYork, charter, stix, iowan, palatino, paper
+        var title: String {
+            switch self {
+            case .system: "San Francisco"
+            case .newYork: "New York"
+            case .charter: "Charter"
+            case .stix: "STIX Two"
+            case .iowan: "Iowan Old Style"
+            case .palatino: "Palatino"
+            case .paper: "Latin Modern"
+            }
+        }
+        /// The family to ask NSFontManager for (nil: built in some other way).
+        var family: String? {
+            switch self {
+            case .charter: "Charter"
+            case .stix: "STIX Two Text"
+            case .iowan: "Iowan Old Style"
+            case .palatino: "Palatino"
+            default: nil
+            }
+        }
+    }
+    /// The typeface of comment prose (math is always TeX).
+    static var proseFont: ProseFont { ProseFont(rawValue: d.string(forKey: "proseFont") ?? "") ?? .charter }
+    /// Comments start folded (a note bubble you click), or open.
+    static var commentsOpen: Bool { d.bool(forKey: "commentsOpen") }
+
     static var authorName: String {
         let custom = (d.string(forKey: "authorName") ?? "").trimmingCharacters(in: .whitespaces)
         if !custom.isEmpty { return custom }
         return NSFullUserName().isEmpty ? NSUserName() : NSFullUserName()
     }
-    /// Comments on a selection go in the margin (when there is room) or just below the passage.
-    static var prefersMargin: Bool { d.object(forKey: "placeInMargin") as? Bool ?? true }
     static var fontSize: CGFloat { CGFloat(d.double(forKey: "fontSize")) }
     static var maxWidth: CGFloat { CGFloat(d.double(forKey: "maxWidth")) }
     static var noteColor: NoteColor {
@@ -75,7 +102,8 @@ struct SettingsView: View {
     @AppStorage("fontSize") private var fontSize = 10.0
     @AppStorage("maxWidth") private var maxWidth = 220.0
     @AppStorage("noteColor") private var noteColor = NoteColor.yellow.rawValue
-    @AppStorage("placeInMargin") private var placeInMargin = true
+    @AppStorage("commentsOpen") private var commentsOpen = false
+    @AppStorage("proseFont") private var proseFont = Settings.ProseFont.charter.rawValue
     @AppStorage("authorName") private var authorName = ""
 
     var body: some View {
@@ -119,21 +147,36 @@ struct SettingsView: View {
                         }.tag(c.rawValue)
                     }
                 }
-                Picker("Comments on a selection", selection: $placeInMargin) {
-                    Text("In the margin").tag(true)
-                    Text("Below the passage").tag(false)
+                Picker("Text", selection: $proseFont) {
+                    ForEach(Settings.ProseFont.allCases, id: \.rawValue) { f in
+                        Text(f.title).tag(f.rawValue)
+                    }
                 }
                 TextField("Your name", text: $authorName, prompt: Text(NSFullUserName()))
             } header: {
-                Text("New comments")
+                Text("Notes")
             } footer: {
-                Text("Sizes are in PDF points, so 10 pt matches the text of most articles. In a narrow margin a comment takes the margin\u{2019}s width. Your name is the author other PDF readers show.")
+                Text("Sizes are in PDF points, so 10 pt matches the text of most articles. Math is always set in TeX\u{2019}s fonts. Your name is the author other PDF readers show.")
                     .font(.callout).foregroundStyle(.secondary)
+            }
+
+            Section {
+                Picker("When you open a PDF", selection: $commentsOpen) {
+                    Text("Notes are folded; click one to read it").tag(false)
+                    Text("Notes are open").tag(true)
+                }
+                .pickerStyle(.radioGroup)
+            } header: {
+                Text("Showing notes")
             }
         }
         .formStyle(.grouped)
-        .frame(width: 540, height: 640)
+        .frame(width: 540, height: 700)
         .onChange(of: preamble) { _, _ in Settings.didChange() }
+        .onChange(of: fontSize) { _, _ in Settings.didChange() }
+        .onChange(of: maxWidth) { _, _ in Settings.didChange() }
+        .onChange(of: proseFont) { _, _ in Settings.didChange() }
+        .onChange(of: commentsOpen) { _, _ in Settings.didChange() }
     }
 }
 

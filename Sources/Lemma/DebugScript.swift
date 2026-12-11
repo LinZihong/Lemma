@@ -26,8 +26,8 @@ enum SelfTest {
         func undoLast() {
             guard let um = um() else { return }
             while um.groupingLevel > 0 { um.endUndoGrouping() }
-            if um.undoActionName.isEmpty { um.undo() }   // the current step's empty group
-            um.undo()                                    // the action we mean
+            while um.canUndo && um.undoActionName.isEmpty { um.undo() }   // empty groups from steps that only looked
+            um.undo()                                                     // the action we mean
             um.beginUndoGrouping()
         }
         let real = ProcessInfo.processInfo.environment["LEMMA_SELFTEST_REAL"] != nil
@@ -66,7 +66,8 @@ enum SelfTest {
                     }
                     ctx.resetClip()
                     // Floating views over the page (editing card, glass slip, peeks).
-                    for sub in reader.overlayParent.subviews where !(sub is NSScrollView) && !sub.isHidden && sub.alphaValue > 0.01 {
+                    for sub in reader.overlayParent.subviews.filter({ !($0 is NSScrollView) }) + reader.pageLayer.subviews.filter({ $0 is CardView || $0 is PassageLinkView || $0 is ForeignTextView })
+                        where !sub.isHidden && sub.alphaValue > 0.01 {
                         guard let srep = sub.bitmapImageRepForCachingDisplay(in: sub.bounds) else { continue }
                         sub.cacheDisplay(in: sub.bounds, to: srep)
                         var r = sub.convert(sub.bounds, to: view)
@@ -107,6 +108,7 @@ enum SelfTest {
                 }
             }
         }))
+        func comments() -> [PDFAnnotation] { Comments.all(in: wc()?.reader.document).map { $0.0 } }
         steps.append((2.0, { snap("01-open") }))
         steps.append((0.5, {
             guard let wc = wc(), let doc = wc.reader.document else { return }
@@ -115,77 +117,79 @@ enum SelfTest {
             wc.addComment(nil)
         }))
         steps.append((0.8, {
-            wc()?.session?.debugType("""
+            wc()?.debugType("""
             Admissible means: no prime $p$ has $\\{h_i \\bmod p\\}$ covering all of $\\Z/p\\Z$.
             \\[ \\#\\{h \\bmod p\\} < p \\quad\\text{for all } p. \\]
             """)
         }))
         steps.append((0.6, {
-            print("session open at editing snap:", wc()?.session != nil, "first responder:", wc()?.window?.firstResponder.map { "\(type(of: $0))" } ?? "nil")
-            if let s = wc()?.session {
-                print("card frame", s.card.frame, "slip frame", s.slip.frame, "slip super", s.slip.superview as Any, "alpha", s.slip.alphaValue,
-                      "reader bounds", wc()!.reader.bounds, "flipped", wc()!.reader.isFlipped)
-            }
+            let cards = wc()?.reader.pageLayer.subviews.filter { $0 is CardView && $0.alphaValue > 0.01 }.count ?? -1
+            print("editing: editor open \(wc()?.debugEditing != nil); typeset cards visible while editing: \(cards)")
             snap("02-editing")
         }))
-        steps.append((0.3, { wc()?.session?.close() }))
-        steps.append((0.6, { snap("03-note") }))
+        steps.append((0.3, { wc()?.commitEditing() }))
+        steps.append((0.6, {
+            let c = comments()
+            print("after commit: \(c.count) comments, types \(c.map { $0.type ?? "?" }), quads \(c.map { Comments.lineRects(of: $0).count }), open \(c.map { wc()?.isOpen($0) ?? false })")
+            snap("03-note")
+        }))
         steps.append((0.3, { wc()?.showComments(nil) }))
         steps.append((0.8, { snap("04-sidebar") }))
         steps.append((0.3, {
             guard let wc = wc(), let doc = wc.reader.document, let page = doc.page(at: 0) else { return }
-            // A second, free-standing note with heavier math.
-            wc.reader(wc.reader, placeNoteAt: CGPoint(x: 330, y: 260), on: page)
+            wc.reader(wc.reader, placeCommentAt: CGPoint(x: 330, y: 260), on: page)
         }))
         steps.append((0.6, {
-            wc()?.session?.debugType("""
+            wc()?.debugType("""
             \\begin{CD} A @>f>> B \\\\ @VgVV @VVhV \\\\ C @>k>> D \\end{CD}
             so $h\\circ f = k\\circ g$. Also \\textbf{bold}, \\emph{emph}, and an error $\\foo$.
             """)
         }))
         steps.append((0.6, { snap("05-second") }))
-        steps.append((0.3, { wc()?.session?.close() }))
-        // Folding, peeking and comment navigation.
+        steps.append((0.3, { wc()?.commitEditing() }))
+        // A new note that is left empty disappears again.
+        steps.append((0.3, {
+            guard let wc = wc(), let page = wc.reader.document?.page(at: 0) else { return }
+            let before = comments().count
+            wc.reader(wc.reader, placeCommentAt: CGPoint(x: 100, y: 120), on: page)
+            wc.commitEditing()
+            print("empty new note discarded: \(comments().count == before)")
+        }))
+        // Folded by default; clicking opens.
         steps.append((0.4, {
-            guard let wc = wc(), let doc = wc.document as? LemmaDocument, let first = doc.allNotes.first(where: { $0.ordinal == 1 }) else { return }
-            wc.toggleFold(first)
-            print("folded #1: \(first.isFolded), bounds \(first.bounds), ordinals \(doc.allNotes.map { $0.ordinal })")
-            wc.reader(wc.reader, hover: first)
+            guard let wc = wc() else { return }
+            wc.closeAll(nil)
+            print("after close all, open:", comments().map { wc.isOpen($0) })
         }))
-        steps.append((0.6, {
-            print("overlay subviews:", wc()?.reader.overlayParent.subviews.map { "\(type(of: $0)) \($0.frame) a=\($0.alphaValue)" } ?? [])
-            snap("05b-folded-peek")
+        steps.append((0.6, { snap("05b-folded") }))
+        steps.append((0.3, {
+            guard let wc = wc(), let first = comments().first, let page = first.page else { return }
+            // Click the note's bubble.
+            let r = wc.reader.cards.badgeRect(for: first, page: page) ?? .zero
+            let p = CGPoint(x: r.midX, y: r.midY)
+            let icon = wc.reader.commentIcon(at: p, on: page)
+            print("bubble hit at top line end: \(icon === first)")
+            wc.reader(wc.reader, toggle: first)
+            print("after click, open: \(wc.isOpen(first))")
         }))
+        steps.append((0.6, { snap("05c-one-open") }))
         steps.append((0.2, {
             guard let wc = wc() else { return }
-            wc.reader(wc.reader, hover: nil)
             wc.reader.select(nil)
-            wc.nextComment(nil); let a = wc.reader.selectedNote?.ordinal
-            wc.nextComment(nil); let b = wc.reader.selectedNote?.ordinal
-            wc.previousComment(nil); let c = wc.reader.selectedNote?.ordinal
-            print("next/next/prev ordinals:", a as Any, b as Any, c as Any)
-            wc.foldAll(nil)
-            print("after fold all:", (wc.document as? LemmaDocument)?.allNotes.map { $0.isFolded } ?? [])
-            if let u = um() {
-                u.endUndoGrouping()
-                print("direct: name", u.undoActionName)
-                u.undo()
-                print("direct undo ->", (wc.document as? LemmaDocument)?.allNotes.map { $0.isFolded } ?? [], "redo name", u.redoActionName)
-                u.redo()
-                print("direct redo ->", (wc.document as? LemmaDocument)?.allNotes.map { $0.isFolded } ?? [])
-                u.beginUndoGrouping()
-            }
+            let c = comments()
+            func i() -> Int { c.firstIndex { $0 === wc.reader.selectedComment } ?? -1 }
+            wc.nextComment(nil); let a = i()
+            wc.nextComment(nil); let b = i()
+            wc.previousComment(nil); let d = i()
+            print("next/next/prev indexes:", a, b, d)
         }))
-        steps.append((0.5, { snap("05c-all-folded") }))
         // Macros that belong to this paper.
         steps.append((0.2, {
-            guard let wc = wc(), let doc = wc.document as? LemmaDocument else { return }
+            guard let wc = wc(), let doc = wc.reader.document else { return }
             wc.debugSetPaperMacros("\\newcommand{\\Hcal}{\\mathcal{H}}")
-            let n = doc.allNotes.first { $0.ordinal == 1 }!
-            let before = n.source
-            n.source = "Paper macro: $\\Hcal = \\{h_1,\\dots,h_k\\}$"
-            print("paper macro typesets without errors:", n.noteLayout.errors.isEmpty, n.noteLayout.errors)
-            n.source = before
+            let l = NoteLayout(source: "Paper macro: $\\Hcal = \\{h_1,\\dots,h_k\\}$", preamble: Settings.preamble(for: doc),
+                               fontSize: Settings.fontSize, maxWidth: Settings.maxWidth)
+            print("paper macro typesets without errors:", l.errors.isEmpty, l.errors)
         }))
         // A sticky note written in another reader, with math in it.
         var foreign: PDFAnnotation?
@@ -197,7 +201,8 @@ enum SelfTest {
             page.addAnnotation(a)
             foreign = a
             NotificationCenter.default.post(name: .lemmaNotesChanged, object: nil)
-            print("foreign is listed:", NoteItem.isForeignComment(a))
+            wc.setOpen(a, true)
+            print("foreign is a comment:", Comments.isComment(a), "mine:", Comments.isMine(a))
         }))
         steps.append((0.6, { snap("05d-foreign") }))
         steps.append((0.3, {
@@ -209,33 +214,28 @@ enum SelfTest {
         steps.append((0.2, {
             guard let wc = wc() else { return }
             let (shown, _) = wc.debugSearch("")
-            print("search cleared: results sidebar shown \(shown), navigator collapsed \(wc.split.splitViewItems[0].isCollapsed)")
+            print("search cleared: results sidebar shown \(shown)")
         }))
+        steps.append((0.8, { snap("05f-search-closed") }))
+        // Color binds highlight and card.
         steps.append((0.2, {
-            guard let wc = wc(), let a = foreign, let page = a.page else { return }
-            wc.notesPanel.onEdit?(.foreign(a, page))
-            let notes = (wc.document as? LemmaDocument)?.allNotes ?? []
-            print("after convert: \(notes.count) notes; sticky still on page: \(a.page != nil); last source: \(notes.last?.source ?? "")")
+            guard let wc = wc(), let first = comments().first else { return }
+            print("color before: \(Comments.color(first).rawValue)")
+            wc.debugSetColor(.blue, of: first)
+            print("color now: \(Comments.color(first).rawValue)")
             undoLast()
-            print("after undo convert: \((wc.document as? LemmaDocument)?.allNotes.count ?? -1) notes; sticky back: \(a.page != nil)")
+            print("after undo color: \(Comments.color(first).rawValue)")
+            _ = foreign
         }))
         steps.append((0.2, {
-            guard let wc = wc(), let doc = wc.document as? LemmaDocument else { return }
-            if let copy = wc.debugReadingCopy(), let back = PDFDocument(data: copy) {
+            guard let wc = wc() else { return }
+            if let copy = wc.readingCopyData(), let back = PDFDocument(data: copy) {
                 try? copy.write(to: out.appendingPathComponent("reading-copy.pdf"))
-                let stamps = (0..<back.pageCount).flatMap { back.page(at: $0)!.annotations.filter { $0.type == "Stamp" } }
-                let bubbles = (0..<back.pageCount).flatMap { back.page(at: $0)!.annotations.filter { $0.type == "Highlight" && !($0.contents ?? "").isEmpty } }
-                print("reading copy: \(stamps.count) comments, all expanded: \(stamps.allSatisfy { ($0.value(forAnnotationKey: MathNote.foldedKey) as? String) == "false" }), highlight bubbles: \(bubbles.count); live notes still folded: \(doc.allNotes.map { $0.isFolded })")
+                let all = (0..<back.pageCount).flatMap { back.page(at: $0)!.annotations }
+                let stamps = all.filter { $0.type == "Stamp" }
+                let bubbles = all.filter { Comments.markupTypes.contains($0.type ?? "") && !($0.contents ?? "").isEmpty }
+                print("reading copy: \(stamps.count) cards, highlights still carrying text: \(bubbles.count), live comments: \(comments().count)")
             }
-            print("folded flags before saving folded.pdf:", doc.allNotes.map { "\($0.ordinal):\($0.isFolded)" })
-            doc.save(to: out.appendingPathComponent("folded.pdf"), ofType: "com.adobe.pdf", for: .saveToOperation) { _ in
-                if let back = PDFDocument(url: out.appendingPathComponent("folded.pdf")) {
-                    LemmaDocument.adoptLemmaNotes(in: back)
-                    let ns = (0..<back.pageCount).flatMap { back.page(at: $0)!.annotations.compactMap { $0 as? MathNote } }
-                    print("folded.pdf reopened folded flags:", ns.map { $0.isFolded })
-                }
-            }
-            _ = 0
         }))
         steps.append((0.5, {
             guard let d = wc()?.document as? NSDocument else { return }
@@ -243,28 +243,29 @@ enum SelfTest {
                 print("saved", err as Any)
             }
         }))
-        // Interaction checks with synthetic events.
-        var dragged: MathNote?
+        // Drag an open card.
+        var dragged: PDFAnnotation?
         steps.append((0.5, {
-            guard let wc = wc(), let w = wc.window, let doc = wc.reader.document else { return }
-            let notes = (0..<doc.pageCount).flatMap { doc.page(at: $0)!.annotations.compactMap { $0 as? MathNote } }
-            guard let n = notes.last, let page = n.page else { return }
+            guard let wc = wc(), let w = wc.window, let n = comments().first(where: { wc.isOpen($0) && $0.type == "Highlight" }),
+                  let page = n.page else { print("no open card to drag"); return }
             dragged = n
-            let before = n.topLeft
-            let c = wc.reader.convert(wc.reader.convert(CGPoint(x: n.bounds.midX, y: n.bounds.midY), from: page), to: nil)
+            let before = Comments.cardTopLeft(n)
+            let r = wc.reader.cards.cardRect(for: n, page: page)
+            let c = wc.reader.convert(wc.reader.convert(CGPoint(x: r.midX, y: r.midY), from: page), to: nil)
             func ev(_ t: NSEvent.EventType, _ p: CGPoint, _ clicks: Int = 1) -> NSEvent {
                 NSEvent.mouseEvent(with: t, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                    windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
             }
-            for k in 1...5 { NSApp.postEvent(ev(.leftMouseDragged, CGPoint(x: c.x - CGFloat(k * 8), y: c.y + CGFloat(k * 6))), atStart: false) }
-            NSApp.postEvent(ev(.leftMouseUp, CGPoint(x: c.x - 40, y: c.y + 30)), atStart: false)
+            for k in 1...5 { NSApp.postEvent(ev(.leftMouseDragged, CGPoint(x: c.x - CGFloat(k * 8), y: c.y - CGFloat(k * 6))), atStart: false) }
+            NSApp.postEvent(ev(.leftMouseUp, CGPoint(x: c.x - 40, y: c.y - 30)), atStart: false)
             wc.reader.mouseDown(with: ev(.leftMouseDown, c))
-            print("drag: moved from \(before) to \(n.topLeft); selected=\(wc.reader.selectedNote === n)")
+            print("drag: card from \(before as Any) to \(Comments.cardTopLeft(n) as Any); selected=\(wc.reader.selectedComment === n)")
         }))
+        steps.append((0.5, { snap("06-dragged") }))
         steps.append((0.4, {
             guard let wc = wc(), let n = dragged else { return }
             undoLast()
-            print("undo move -> \(n.topLeft)")
+            print("undo move -> \(Comments.cardTopLeft(n) as Any)")
             let del = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                                        windowNumber: wc.window!.windowNumber, context: nil, characters: "\u{7f}",
                                        charactersIgnoringModifiers: "\u{7f}", isARepeat: false, keyCode: 51)!
@@ -273,29 +274,43 @@ enum SelfTest {
             wc.reader.keyDown(with: del)
             print("after delete, note on page: \(n.page != nil)")
             undoLast()
-            print("after undo delete, note on page: \(n.page != nil); undo stack: \(wc.document?.undoManager?.undoActionName ?? "")")
+            print("after undo delete, note on page: \(n.page != nil)")
         }))
         steps.append((0.4, {
             guard let wc = wc(), let w = wc.window, let n = dragged, let page = n.page else { return }
-            let c = wc.reader.convert(wc.reader.convert(CGPoint(x: n.bounds.midX, y: n.bounds.midY), from: page), to: nil)
+            if !wc.isOpen(n) { wc.setOpen(n, true) }
+            let r = wc.reader.cards.cardRect(for: n, page: page)
+            let c = wc.reader.convert(wc.reader.convert(CGPoint(x: r.midX, y: r.midY), from: page), to: nil)
             let e = NSEvent.mouseEvent(with: .leftMouseDown, location: c, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                        windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 2, pressure: 1)!
             wc.reader.mouseDown(with: e)
         }))
         steps.append((0.8, {
-            print("double-click opened editor: \(wc()?.session != nil)")
+            print("double-click opened editor: \(wc()?.debugEditing != nil)")
             snap("07-reedit")
-            wc()?.session?.close()
+            wc()?.commitEditing()
+        }))
+        // Sidebar toggle: on a real screen the shell captures a burst of frames.
+        steps.append((0.6, {
+            guard let wc = wc() else { return }
+            let sv = wc.reader.documentView?.enclosingScrollView
+            print("magnification allowed: \(sv?.allowsMagnification as Any), magnification \(sv?.magnification as Any), scale \(wc.reader.scaleFactor)")
+            if real { print("burst sidebar"); usleep(150_000) }
+            wc.split.toggleSidebar(nil)
+        }))
+        steps.append((2.5, {
+            guard let wc = wc() else { return }
+            print("after toggle: scale \(wc.reader.scaleFactor) auto \(wc.reader.autoScales) collapsed \(wc.split.splitViewItems[0].isCollapsed)")
         }))
         steps.append((1.0, {
-            snap("06-final")
-            if let back = PDFDocument(url: out.appendingPathComponent("saved.pdf")) {
-                LemmaDocument.adoptLemmaNotes(in: back)
-                let notes = (0..<back.pageCount).flatMap { back.page(at: $0)!.annotations.compactMap { $0 as? MathNote } }
-                print("reopened: \(notes.count) editable comments;", notes.map { $0.source.prefix(24) })
+            snap("08-final")
+            func check(_ doc: PDFDocument, _ label: String) {
+                let all = Comments.all(in: doc).map { $0.0 }
+                let hidden = all.filter { !$0.shouldDisplay }.count
+                print("\(label): \(all.count) comments, empty contents \(all.filter { ($0.contents ?? "").isEmpty }.count), hidden \(hidden), stamps \((0..<doc.pageCount).flatMap { doc.page(at: $0)!.annotations.filter { $0.type == "Stamp" } }.count)")
             }
+            if let back = PDFDocument(url: out.appendingPathComponent("saved.pdf")) { check(back, "saved.pdf reopened") }
             print("window undo manager is document's: \(wc()?.window?.undoManager === wc()?.document?.undoManager)")
-            print("LM font available: \(NSFont(name: "LMRoman10-Regular", size: 10) != nil)")
             // Second generation: save in place, close, reopen through the controller, edit, save, reopen.
             guard let d = wc()?.document as? NSDocument, let url = d.fileURL else { return }
             d.save(to: url, ofType: "com.adobe.pdf", for: .saveOperation) { err in
@@ -303,31 +318,21 @@ enum SelfTest {
                 d.close()
                 NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { nd, _, e in
                     guard let nd = nd as? LemmaDocument, let pdf = nd.pdf else { print("reopen failed", e as Any); return }
-                    func count() -> (Int, Int, Int) {
-                        var notes = 0, stamps = 0, hl = 0
-                        for i in 0..<pdf.pageCount { for a in pdf.page(at: i)!.annotations {
-                            if a is MathNote { notes += 1 } else if a.type == "Stamp" { stamps += 1 } else if a.type == "Highlight" { hl += 1 } } }
-                        return (notes, stamps, hl)
-                    }
-                    print("gen2 (notes, raw stamps, highlights):", count(), "paper macros:", PaperMacros.get(pdf))
-                    let first = nd.allNotes.first!
-                    first.source = "Edited after reopen: $e^{i\\pi}+1=0$, naïve café — ``quoted''."
+                    check(pdf, "gen2")
+                    print("gen2 paper macros:", PaperMacros.get(pdf))
+                    let first = Comments.all(in: pdf).first!.0
+                    first.contents = "Edited after reopen: $e^{i\\pi}+1=0$, naïve café — ``quoted''."
                     nd.updateChangeCount(.changeDone)
                     nd.save(to: url, ofType: "com.adobe.pdf", for: .saveOperation) { err in
                         nd.close()
                         let back = PDFDocument(url: url)!
-                        LemmaDocument.adoptLemmaNotes(in: back)
-                        let notes = (0..<back.pageCount).flatMap { back.page(at: $0)!.annotations.compactMap { $0 as? MathNote } }
-                        let links = (0..<back.pageCount).flatMap { back.page(at: $0)!.annotations.filter { $0.type == "Highlight" } }
-                            .map { $0.value(forAnnotationKey: MathNote.linkKey) as? String ?? "nil" }
-                        print("gen3 notes:", notes.count, notes.map { $0.source })
-                        print("gen3 highlight links:", links, "note links:", notes.map { $0.linkID ?? "nil" })
+                        check(back, "gen3")
+                        print("gen3 sources:", Comments.all(in: back).map { Comments.source($0.0).prefix(40) })
                         print("selftest done")
                         if ProcessInfo.processInfo.environment["LEMMA_SELFTEST_QUIT"] != nil { exit(0) }
                     }
                 }
             }
-
         }))
 
         var t = 0.0

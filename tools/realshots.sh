@@ -13,6 +13,9 @@ defaults delete app.lemma.reader positions 2>/dev/null
 LEMMA_SELFTEST="$OUT" LEMMA_SELFTEST_REAL=1 LEMMA_SELFTEST_FILE="$OUT/paper.pdf" LEMMA_SELFTEST_QUIT=1 \
   build/Lemma.app/Contents/MacOS/Lemma -ApplePersistenceIgnoreState YES 2>&1 | while IFS= read -r line; do
     echo "$line"
+    if [[ "$line" == burst\ * ]]; then
+      for k in 01 02 03 04 05 06 07 08 09 10 11 12; do tools/shot.sh Lemma "$OUT/burst-$k.png" >/dev/null 2>&1; done
+    fi
     if [[ "$line" == snap\ * ]]; then
       name=${line#snap }
       sleep ${SHOT_DELAY:-0.25}

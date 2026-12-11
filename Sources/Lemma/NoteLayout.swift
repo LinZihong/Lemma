@@ -15,7 +15,42 @@ enum Fonts {
         CTFontManagerRegisterFontURLs(urls as CFArray, .process, true, nil)
     }
 
+    /// Comment prose: Charter by default (Settings → Notes → Text); math is always TeX.
     static func text(size: CGFloat, bold: Bool = false, italic: Bool = false) -> NSFont {
+        let choice = Settings.proseFont
+        switch choice {
+        case .system, .newYork:
+            var f = NSFont.systemFont(ofSize: size, weight: bold ? .semibold : .regular)
+            if choice == .newYork, let d = f.fontDescriptor.withDesign(.serif) { f = NSFont(descriptor: d, size: size) ?? f }
+            if italic { f = NSFont(descriptor: f.fontDescriptor.withSymbolicTraits(.italic), size: size) ?? f }
+            return f
+        case .paper:
+            return paper(size: size, bold: bold, italic: italic)
+        default:
+            var traits: NSFontTraitMask = []
+            if bold { traits.insert(.boldFontMask) }
+            if italic { traits.insert(.italicFontMask) }
+            if let family = choice.family,
+               let f = NSFontManager.shared.font(withFamily: family, traits: traits, weight: bold ? 9 : 5, size: size) {
+                return f
+            }
+            return paper(size: size, bold: bold, italic: italic)
+        }
+    }
+
+    /// TeX's math has a small x-height (0.43 em); beside a text face with a larger one it looks
+    /// a size too small. As MathJax does in browsers, scale math to the text's x-height (within reason).
+    private static var mathScales: [Settings.ProseFont: CGFloat] = [:]
+    static var mathScale: CGFloat {
+        let choice = Settings.proseFont
+        if let s = mathScales[choice] { return s }
+        let s = min(1.12, max(1, text(size: 100).xHeight / 43.06))
+        mathScales[choice] = s
+        return s
+    }
+
+    /// Latin Modern, the typeface of most papers.
+    static func paper(size: CGFloat, bold: Bool = false, italic: Bool = false) -> NSFont {
         let name: String
         switch (bold, italic) {
         case (true, true): name = "LMRoman10-BoldItalic"
@@ -83,10 +118,12 @@ final class NoteLayout {
     private var graphics: [MathGraphic] = []
     let isEmpty: Bool
 
-    private var scale: CGFloat { fontSize / 1000 }
+    /// Math units to points, fixed when laid out (it depends on the prose font).
+    private let scale: CGFloat
 
     init(source: String, preamble: String, fontSize: CGFloat, maxWidth: CGFloat) {
         self.fontSize = fontSize
+        scale = fontSize / 1000 * Fonts.mathScale
         let parsed = NoteParser.parse(source)
         isEmpty = source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let definitions = preamble + "\n" + parsed.definitions

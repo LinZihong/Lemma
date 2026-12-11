@@ -3,38 +3,32 @@ import PDFKit
 import QuartzCore
 
 protocol ReaderViewDelegate: AnyObject {
-    func reader(_ view: ReaderView, placeNoteAt point: CGPoint, on page: PDFPage)
-    func reader(_ view: ReaderView, edit note: MathNote)
-    func reader(_ view: ReaderView, delete note: MathNote)
-    func reader(_ view: ReaderView, toggleFold note: MathNote)
-    func reader(_ view: ReaderView, moved note: MathNote, from oldTopLeft: CGPoint)
-    func reader(_ view: ReaderView, selectionChanged note: MathNote?)
-    func reader(_ view: ReaderView, hover note: MathNote?)
-    /// Hovering (or clicking) a note written in another app: show its text typeset.
-    func reader(_ view: ReaderView, hoverForeign annotation: PDFAnnotation?, on page: PDFPage?, pinned: Bool)
+    func reader(_ view: ReaderView, placeCommentAt point: CGPoint, on page: PDFPage)
+    func reader(_ view: ReaderView, toggle comment: PDFAnnotation)
+    func reader(_ view: ReaderView, edit comment: PDFAnnotation)
+    func reader(_ view: ReaderView, delete comment: PDFAnnotation)
+    func reader(_ view: ReaderView, movedCardOf comment: PDFAnnotation, from oldTopLeft: CGPoint?)
+    func reader(_ view: ReaderView, selectionChanged comment: PDFAnnotation?)
     /// A click landed on the page; finish any comment being written.
     func readerWillHandleClick(_ view: ReaderView)
-    func readerDidScroll(_ view: ReaderView)
-    /// About to follow an internal link (so Back becomes meaningful).
     func readerWillFollowLink(_ view: ReaderView)
-    func readerContextMenu(_ view: ReaderView, for note: MathNote?, at point: CGPoint, on page: PDFPage?) -> [NSMenuItem]
+    func readerContextMenu(_ view: ReaderView, for comment: PDFAnnotation?, at point: CGPoint, on page: PDFPage?) -> [NSMenuItem]
 }
 
-/// PDFView plus direct manipulation of comments: click to select, drag to
-/// move, double-click to edit, Delete to remove, Space to fold, and a
-/// placement mode. Hovering an internal link previews where it goes.
+/// PDFView plus Lemma's comments. A comment is a standard note (a highlight with a
+/// note, or a sticky note); clicking its bubble, its icon or the passage opens a
+/// typeset card, which can be dragged, and double-clicked to edit.
 final class ReaderView: PDFView {
     weak var noteDelegate: ReaderViewDelegate?
 
-    private(set) var selectedNote: MathNote? {
-        didSet {
-            guard oldValue !== selectedNote else { return }
-            oldValue?.isSelectedInView = false
-            selectedNote?.isSelectedInView = true
-            refresh(oldValue)
-            refresh(selectedNote)
-            noteDelegate?.reader(self, selectionChanged: selectedNote)
-        }
+    private(set) weak var selectedComment: PDFAnnotation?
+
+    func select(_ comment: PDFAnnotation?) {
+        guard comment !== selectedComment else { return }
+        selectedComment = comment
+        cards.selected = comment
+        cards.sync()
+        noteDelegate?.reader(self, selectionChanged: comment)
     }
 
     var isPlacingNote = false {
@@ -45,17 +39,17 @@ final class ReaderView: PDFView {
         }
     }
 
-    var notesHidden = false
+    var notesHidden = false { didSet { cards.sync() } }
 
-    /// Floating views (the editing card and slip, peeks, hints) live in a
-    /// transparent sibling above the reader: PDFKit draws its page layers over
-    /// anything placed inside the PDFView itself. Same frame as the reader.
+    /// Floating chrome (the placement hint) lives in a transparent sibling above the reader.
     weak var overlayHost: NSView?
     var overlayParent: NSView { overlayHost ?? self }
-    /// Where page-attached comment views live: PDFKit's scrolling document view.
+    /// Where page-attached views live: PDFKit's scrolling document view.
     var pageLayer: NSView { documentView ?? overlayParent }
-    /// Crisp, immediate on-screen drawing of every comment.
-    private(set) lazy var notesLayer = NoteOverlays(reader: self)
+    private(set) lazy var cards = CommentCards(reader: self)
+
+    private let placementHint = GlassHint(text: "Click where the note should go · Esc to cancel")
+    private let linkPreview = LinkPreviewController()
 
     /// The part of the reader not under the glass toolbar (pages scroll beneath it).
     var clearRect: CGRect {
@@ -68,74 +62,38 @@ final class ReaderView: PDFView {
         return r
     }
 
-    func updateOverlayEdge() {
-        guard let host = overlayHost as? OverlayHost else { return }
-        host.topInset = bounds.height - clearRect.height
-        host.updateEdgeMask()
-    }
-
     override func annotationsChanged(on page: PDFPage) {
         super.annotationsChanged(on: page)
-        notesLayer.sync()
+        cards.sync()
     }
 
-    private let placementHint = GlassHint(text: "Click where the comment should go · Esc to cancel")
-    private let linkPreview = LinkPreviewController()
-    private var hoveredNote: MathNote?
-    private weak var hoveredForeign: PDFAnnotation?
+    // MARK: Hit testing (page space)
 
-    /// A comment from another app (sticky note, commented highlight…) under the pointer.
-    func foreignComment(at windowPoint: NSPoint) -> (PDFAnnotation, PDFPage)? {
+    private func locate(_ windowPoint: NSPoint) -> (PDFPage, CGPoint)? {
         let p = convert(windowPoint, from: nil)
-        guard !notesHidden, let page = page(for: p, nearest: false) else { return nil }
-        let pp = convert(p, to: page)
-        guard let a = page.annotations.reversed().first(where: {
-            NoteItem.isForeignComment($0) && $0.bounds.insetBy(dx: -2, dy: -2).contains(pp)
-        }) else { return nil }
-        return (a, page)
+        guard let page = page(for: p, nearest: false) else { return nil }
+        return (page, convert(p, to: page))
     }
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        NotificationCenter.default.addObserver(self, selector: #selector(noteNeedsDisplay(_:)),
-                                               name: .lemmaNoteNeedsDisplay, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(pageNeedsRedraw(_:)),
-                                               name: .lemmaPageNeedsRedraw, object: nil)
+    /// The note mark beside a commented passage (in the margin), or a sticky note's icon.
+    func commentIcon(at pp: CGPoint, on page: PDFPage) -> PDFAnnotation? {
+        guard !notesHidden else { return nil }
+        for a in page.annotations.reversed() where Comments.hasCard(a) {
+            if a.type == "Text" {
+                if a.bounds.insetBy(dx: -3, dy: -3).contains(pp) { return a }
+            } else if let badge = cards.badgeRect(for: a, page: page) {
+                if badge.insetBy(dx: -4 / max(scaleFactor, 0.1), dy: -4 / max(scaleFactor, 0.1)).contains(pp) { return a }
+            }
+        }
+        return nil
     }
 
-    required init?(coder: NSCoder) { fatalError() }
-
-    /// A comment changed: only Lemma's overlay draws comments, so PDFKit needn't redraw the page.
-    @objc private func noteNeedsDisplay(_ n: Notification) {
-        guard let page = n.object as? PDFPage, page.document === document else { return }
-        notesLayer.sync()
-    }
-
-    @objc private func pageNeedsRedraw(_ n: Notification) {
-        guard let page = n.object as? PDFPage, page.document === document else { return }
-        super.annotationsChanged(on: page)
-    }
-
-    func refresh(_ note: MathNote?) {
-        guard note != nil else { return }
-        notesLayer.sync()
-    }
-
-    func select(_ note: MathNote?) { selectedNote = note }
-
-    // MARK: Hit testing
-
-    func note(at windowPoint: NSPoint) -> (MathNote?, PDFPage?, CGPoint) {
-        let p = convert(windowPoint, from: nil)
-        guard let page = page(for: p, nearest: false) else { return (nil, nil, .zero) }
-        let pp = convert(p, to: page)
-        if notesHidden { return (nil, page, pp) }
-        let hit = page.annotations.reversed().first {
-            guard let n = $0 as? MathNote, !n.isCoveredByOverlay else { return false }
-            // Folded ribbons are slim; give them a generous target.
-            return (n.isFolded ? n.bounds.insetBy(dx: -7, dy: -5) : n.bounds.insetBy(dx: -2, dy: -2)).contains(pp)
-        } as? MathNote
-        return (hit, page, pp)
+    /// A commented passage under the point.
+    func commentedPassage(at pp: CGPoint, on page: PDFPage) -> PDFAnnotation? {
+        guard !notesHidden else { return nil }
+        return page.annotations.reversed().first { a in
+            Comments.hasCard(a) && a.type != "Text" && Comments.lineRects(of: a).contains { $0.contains(pp) }
+        }
     }
 
     // MARK: Mouse
@@ -144,82 +102,77 @@ final class ReaderView: PDFView {
         linkPreview.close()
         noteDelegate?.readerWillHandleClick(self)
         window?.makeFirstResponder(self)
-        let (hit, page, pp) = note(at: event.locationInWindow)
+        let hit = locate(event.locationInWindow)
 
         if isPlacingNote {
             isPlacingNote = false
-            if let page { noteDelegate?.reader(self, placeNoteAt: pp, on: page) }
+            if let (page, pp) = hit { noteDelegate?.reader(self, placeCommentAt: pp, on: page) }
             return
         }
+        guard let (page, pp) = hit, !notesHidden else { select(nil); super.mouseDown(with: event); return }
 
-        guard let note = hit, let page else {
-            selectedNote = nil
-            if let (a, fp) = foreignComment(at: event.locationInWindow), a.type == "Text" {
-                noteDelegate?.reader(self, hoverForeign: a, on: fp, pinned: true)
-                return
-            }
-            if let page, let link = page.annotation(at: pp), link.type == "Link", ReaderView.internalDestination(of: link) != nil {
-                noteDelegate?.readerWillFollowLink(self)
-            }
+        // An open card: select, drag to move, double-click to edit.
+        if let a = cards.card(at: pp, on: page) {
+            select(a)
+            if event.clickCount >= 2 { noteDelegate?.reader(self, edit: a); return }
+            trackCardDrag(of: a, on: page, from: pp)
+            return
+        }
+        // A note bubble or sticky note: open or close its card.
+        if let a = commentIcon(at: pp, on: page) {
+            select(a)
+            if event.clickCount >= 2 { noteDelegate?.reader(self, edit: a) } else { noteDelegate?.reader(self, toggle: a) }
+            return
+        }
+        // A commented passage: dragging still selects text; a plain click opens the note.
+        if let a = commentedPassage(at: pp, on: page) {
             super.mouseDown(with: event)
+            let selected = (currentSelection?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if selected.isEmpty {
+                clearSelection()
+                select(a)
+                noteDelegate?.reader(self, toggle: a)
+            }
             return
         }
-
-        clearSelection()
-        selectedNote = note
-        if event.clickCount >= 2 {
-            noteDelegate?.reader(self, edit: note)
-            return
+        select(nil)
+        if let link = page.annotation(at: pp), link.type == "Link", ReaderView.internalDestination(of: link) != nil {
+            noteDelegate?.readerWillFollowLink(self)
         }
-        let moved = trackDrag(of: note, on: page, from: pp, event: event)
-        // A plain click on a folded mark opens it.
-        if !moved && note.isFolded { noteDelegate?.reader(self, toggleFold: note) }
+        super.mouseDown(with: event)
     }
 
-    @discardableResult
-    private func trackDrag(of note: MathNote, on page: PDFPage, from start: CGPoint, event: NSEvent) -> Bool {
-        let original = note.topLeft
+    private func trackCardDrag(of a: PDFAnnotation, on page: PDFPage, from start: CGPoint) {
+        let original = Comments.cardTopLeft(a)
+        let origin = cards.placement(a, page).topLeft
+        let size = cards.cardRect(for: a, page: page).size
+        let box = page.bounds(for: displayBox)
         var moved = false
-        let pageBox = page.bounds(for: displayBox)
         while let e = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
             if e.type == .leftMouseUp { break }
             let p = convert(convert(e.locationInWindow, from: nil), to: page)
-            var dx = p.x - start.x, dy = p.y - start.y
-            if !moved && hypot(dx, dy) < 2 { continue }
+            let dx = p.x - start.x, dy = p.y - start.y
             if !moved && hypot(dx, dy) < 3 { continue }
-            if !moved { NSCursor.closedHand.push(); moved = true; noteDelegate?.reader(self, hover: nil) }
-            // Keep the whole card on the page: anything outside it is invisible in every reader.
-            let w = note.bounds.width, h = note.bounds.height
-            let x = max(pageBox.minX + 2, min(original.x + dx, pageBox.maxX - w - 2))
-            let y = min(pageBox.maxY - 2, max(original.y + dy, pageBox.minY + h + 2))
-            dx = x - original.x; dy = y - original.y
-            note.topLeft = CGPoint(x: original.x + dx, y: original.y + dy)
-            annotationsChanged(on: page)
+            if !moved { NSCursor.closedHand.push(); moved = true }
+            // Anywhere on the page, but not off it.
+            let x = max(box.minX + 2, min(origin.x + dx, box.maxX - size.width - 2))
+            let y = min(box.maxY - 2, max(origin.y + dy, box.minY + size.height + 2))
+            Comments.setCardTopLeft(CGPoint(x: x, y: y), of: a)
+            cards.sync()
             autoscroll(with: e)
         }
         if moved {
             NSCursor.pop()
-            noteDelegate?.reader(self, moved: note, from: original)
+            noteDelegate?.reader(self, movedCardOf: a, from: original)
         }
-        return moved
     }
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
         if isPlacingNote { NSCursor.crosshair.set(); return }
-        let (hit, page, pp) = note(at: event.locationInWindow)
-        if hit?.isFolded == true { NSCursor.pointingHand.set() }
-        if hit !== hoveredNote {
-            hoveredNote = hit
-            noteDelegate?.reader(self, hover: hit?.isFolded == true ? hit : nil)
-        }
-        let foreign = hit == nil ? foreignComment(at: event.locationInWindow) : nil
-        if foreign?.0 !== hoveredForeign {
-            hoveredForeign = foreign?.0
-            noteDelegate?.reader(self, hoverForeign: foreign?.0, on: foreign?.1, pinned: false)
-        }
-        // Internal links: preview the target in place.
-        if hit == nil, let page, let link = page.annotation(at: pp), link.type == "Link",
+        guard let (page, pp) = locate(event.locationInWindow) else { linkPreview.leave(); return }
+        if commentIcon(at: pp, on: page) != nil { NSCursor.pointingHand.set() }
+        if cards.card(at: pp, on: page) == nil, let link = page.annotation(at: pp), link.type == "Link",
            let dest = ReaderView.internalDestination(of: link) {
             linkPreview.hover(link: link, on: page, destination: dest, in: self)
         } else {
@@ -230,15 +183,10 @@ final class ReaderView: PDFView {
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
         linkPreview.leave()
-        if hoveredNote != nil { hoveredNote = nil; noteDelegate?.reader(self, hover: nil) }
-        if hoveredForeign != nil { hoveredForeign = nil; noteDelegate?.reader(self, hoverForeign: nil, on: nil, pinned: false) }
     }
 
     override func scrollWheel(with event: NSEvent) {
         linkPreview.close()
-        if hoveredNote != nil { hoveredNote = nil; noteDelegate?.reader(self, hover: nil) }
-        hoveredForeign = nil
-        noteDelegate?.readerDidScroll(self)
         super.scrollWheel(with: event)
     }
 
@@ -251,10 +199,14 @@ final class ReaderView: PDFView {
     override func menu(for event: NSEvent) -> NSMenu? {
         linkPreview.close()
         noteDelegate?.readerWillHandleClick(self)
-        let (hit, page, pp) = note(at: event.locationInWindow)
-        if let hit { selectedNote = hit }
-        let base = hit == nil ? (super.menu(for: event) ?? NSMenu()) : NSMenu()
-        let items = noteDelegate?.readerContextMenu(self, for: hit, at: pp, on: page) ?? []
+        let hit = locate(event.locationInWindow)
+        var comment: PDFAnnotation?
+        if let (page, pp) = hit {
+            comment = cards.card(at: pp, on: page) ?? commentIcon(at: pp, on: page) ?? commentedPassage(at: pp, on: page)
+        }
+        if let comment { select(comment) }
+        let base = comment == nil ? (super.menu(for: event) ?? NSMenu()) : NSMenu()
+        let items = noteDelegate?.readerContextMenu(self, for: comment, at: hit?.1 ?? .zero, on: hit?.0) ?? []
         if !items.isEmpty {
             if !base.items.isEmpty { base.insertItem(.separator(), at: 0) }
             for item in items.reversed() { base.insertItem(item, at: 0) }
@@ -268,20 +220,20 @@ final class ReaderView: PDFView {
         switch event.keyCode {
         case 53: // Esc
             if isPlacingNote { isPlacingNote = false; return }
-            if selectedNote != nil { selectedNote = nil; return }
+            if selectedComment != nil { select(nil); return }
         case 51, 117: // Delete, Forward Delete
-            if let n = selectedNote { selectedNote = nil; noteDelegate?.reader(self, delete: n); return }
+            if let a = selectedComment { select(nil); noteDelegate?.reader(self, delete: a); return }
         case 36, 76: // Return, Enter
-            if let n = selectedNote { noteDelegate?.reader(self, edit: n); return }
-        case 49: // Space folds or unfolds the selected comment
-            if let n = selectedNote { noteDelegate?.reader(self, toggleFold: n); return }
+            if let a = selectedComment { noteDelegate?.reader(self, edit: a); return }
+        case 49: // Space opens or closes the selected note
+            if let a = selectedComment { noteDelegate?.reader(self, toggle: a); return }
         default: break
         }
         super.keyDown(with: event)
     }
 
     override func cancelOperation(_ sender: Any?) {
-        if isPlacingNote { isPlacingNote = false } else { selectedNote = nil }
+        if isPlacingNote { isPlacingNote = false } else { select(nil) }
     }
 }
 
@@ -456,14 +408,6 @@ final class LinkPreviewController: NSObject, NSPopoverDelegate {
             ctx.scaleBy(x: scale, y: scale)
             ctx.translateBy(x: -region.minX, y: -region.minY)
             page.draw(with: .cropBox, to: ctx)
-            // Comments are drawn by Lemma, not PDFKit; add them to the preview too.
-            for case let n as MathNote in page.annotations where n.bounds.intersects(region) {
-                if n.isFolded {
-                    MathNote.drawMark(color: n.noteColor, in: ctx, rect: n.bounds, selected: false, fontSize: n.fontSize)
-                } else {
-                    MathNote.drawCard(layout: n.noteLayout, color: n.noteColor, in: ctx, rect: n.bounds, selected: false, fontSize: n.fontSize)
-                }
-            }
             return true
         }
     }
