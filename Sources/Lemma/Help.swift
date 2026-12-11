@@ -15,7 +15,6 @@ struct HelpView: View {
         ("Preview a reference (Theorem 2.1, (3.4), [12])", "Hover over the link; ⌘[ to come back after clicking"),
         ("Find in the paper · filter your notes", "⌘F  ·  ⌥⌘F"),
         ("Contents · pages · notes", "⌥⌘2  ·  ⌥⌘3  ·  ⌥⌘4"),
-        ("Hide notes on the page", "⇧⌘H"),
     ]
 
     var body: some View {

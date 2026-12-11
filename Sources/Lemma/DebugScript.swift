@@ -155,6 +155,28 @@ enum SelfTest {
             wc.commitEditing()
             print("empty new note discarded: \(comments().count == before)")
         }))
+        // Editing safety: typing marks the document edited; a save mid-edit then ⌘. restores the note.
+        steps.append((0.3, {
+            guard let wc = wc(), let doc = wc.document as? NSDocument,
+                  let first = comments().first(where: { $0.type == "Highlight" }) else { return }
+            let original = first.contents
+            doc.updateChangeCount(.changeCleared)
+            wc.beginEditing(first, isNew: false)
+            wc.debugType("DRAFT that will be discarded")
+            print("typing marks document edited: \(doc.isDocumentEdited)")
+            wc.flushEditing()   // what a save or autosave does mid-edit
+            wc.debugRevert()
+            print("after save + ⌘.: note restored \(first.contents == original); document edited (so the file is rewritten) \(doc.isDocumentEdited)")
+        }))
+        steps.append((0.3, {
+            guard let wc = wc(), let page = wc.reader.document?.page(at: 0), let um = um() else { return }
+            let before = comments().count
+            wc.reader(wc.reader, placeCommentAt: CGPoint(x: 120, y: 150), on: page)
+            wc.debugType("about to delete")
+            let undoName = um.undoActionName
+            wc.deleteSelectedComment(nil)
+            print("deleting a note still being written: gone \(comments().count == before); new undo step: \(um.undoActionName != undoName ? um.undoActionName : "none")")
+        }))
         // Folded by default; clicking opens.
         steps.append((0.4, {
             guard let wc = wc() else { return }

@@ -25,8 +25,10 @@ final class CommentCards {
     weak var editing: PDFAnnotation?
     /// Called after every sync, so the editor can follow its card.
     var onSync: (() -> Void)?
-    /// Called before cards are laid out again, so cached placements are recomputed.
-    var onWillSync: (() -> Void)?
+    /// Where cards go is cached (it is in page space, so scrolling and zooming don't change it);
+    /// this drops the cache after anything that can move a card.
+    var onPlacementsChanged: (() -> Void)?
+    func placementsChanged() { onPlacementsChanged?() }
 
     init(reader: ReaderView) { self.reader = reader }
 
@@ -51,13 +53,18 @@ final class CommentCards {
         boxes.values.forEach { $0.removeFromSuperview() }
         linkView?.removeFromSuperview(); linkView = nil
         cards = [:]; boxes = [:]; layouts = [:]
+        placementsChanged()
         sync()
     }
 
     // MARK: Layout
 
     func layout(for a: PDFAnnotation, page: PDFPage) -> NoteLayout {
-        let width = placement(a, page).width
+        layout(for: a, page: page, width: placement(a, page).width)
+    }
+
+    /// The typeset note for a given card width (does not consult placement).
+    func layout(for a: PDFAnnotation, page: PDFPage, width: CGFloat) -> NoteLayout {
         let preamble = Settings.preamble(for: page.document)
         let key = "\(Comments.source(a))\u{0}\(preamble)\u{0}\(width)\u{0}\(Settings.fontSize)\u{0}\(Settings.proseFont.rawValue)"
         if let c = layouts[ObjectIdentifier(a)], c.key == key { return c.layout }
@@ -94,7 +101,6 @@ final class CommentCards {
     // MARK: Sync
 
     func sync() {
-        onWillSync?()
         guard let reader, let doc = reader.document else { return }
         let host = reader.pageLayer
         var seen = Set<ObjectIdentifier>()
@@ -229,6 +235,7 @@ final class CommentEditor: NSView, NSTextViewDelegate {
 
     var onCommit: ((String) -> Void)?
     var onRevert: (() -> Void)?
+    var onFirstEdit: (() -> Void)?
     var onColor: ((NoteColor) -> Void)?
     var onResize: (() -> Void)?
 
@@ -268,7 +275,7 @@ final class CommentEditor: NSView, NSTextViewDelegate {
         textView.string = source
         textView.setAccessibilityLabel("LaTeX source")
         textView.onCommit = { [weak self] in self?.commit() }
-        textView.onRevert = { [weak self] in self?.onRevert?() }
+        textView.onRevert = { [weak self] in self?.revert() }
         textView.onResign = { [weak self] in
             guard let self, let fr = self.window?.firstResponder else { return }
             if fr !== self.textView && (fr as? NSView)?.isDescendant(of: self) != true { self.commit() }
@@ -355,6 +362,13 @@ final class CommentEditor: NSView, NSTextViewDelegate {
         onCommit?(textView.string)
     }
 
+    /// Discards this round (⌘.); the editor is finished either way.
+    func revert() {
+        guard !committed else { return }
+        committed = true
+        onRevert?()
+    }
+
     func focus() {
         window?.makeFirstResponder(textView)
         textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
@@ -362,7 +376,9 @@ final class CommentEditor: NSView, NSTextViewDelegate {
 
     func undoManager(for view: NSTextView) -> UndoManager? { privateUndo }
 
+    private var edited = false
     func textDidChange(_ notification: Notification) {
+        if !edited { edited = true; onFirstEdit?() }
         highlight()
         if sizeText() { onResize?() }
     }

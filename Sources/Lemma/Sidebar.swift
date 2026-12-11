@@ -717,7 +717,7 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         let fs: CGFloat = 12.5
         let maxW = width - 6
         let text = Comments.source(a)
-        let key = "\(text)\u{0}\(PaperMacros.get(page.document))\u{0}\(maxW)\u{0}\(Settings.proseFont.rawValue)"
+        let key = "\(text)\u{0}\(Settings.preamble(for: page.document))\u{0}\(maxW)\u{0}\(Settings.proseFont.rawValue)"
         let layout: NoteLayout
         if let (k, l) = layoutCache[ObjectIdentifier(a)], k == key { layout = l } else {
             layout = NoteLayout(source: text, preamble: Settings.preamble(for: page.document), fontSize: fs, maxWidth: maxW)

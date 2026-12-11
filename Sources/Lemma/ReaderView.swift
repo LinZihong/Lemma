@@ -124,6 +124,13 @@ final class ReaderView: PDFView {
             if event.clickCount >= 2 { noteDelegate?.reader(self, edit: a) } else { noteDelegate?.reader(self, toggle: a) }
             return
         }
+        // A link (even inside a commented passage) is followed, not taken as a click on the note.
+        if let link = page.annotation(at: pp), link.type == "Link" {
+            select(nil)
+            if ReaderView.internalDestination(of: link) != nil { noteDelegate?.readerWillFollowLink(self) }
+            super.mouseDown(with: event)
+            return
+        }
         // A commented passage: dragging still selects text; a plain click opens the note.
         if let a = commentedPassage(at: pp, on: page) {
             super.mouseDown(with: event)
@@ -145,7 +152,7 @@ final class ReaderView: PDFView {
     private func trackCardDrag(of a: PDFAnnotation, on page: PDFPage, from start: CGPoint) {
         let original = Comments.cardTopLeft(a)
         let origin = cards.placement(a, page).topLeft
-        let size = cards.cardRect(for: a, page: page).size
+        var size = cards.cardRect(for: a, page: page).size
         let box = page.bounds(for: displayBox)
         var moved = false
         while let e = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
@@ -158,7 +165,10 @@ final class ReaderView: PDFView {
             let x = max(box.minX + 2, min(origin.x + dx, box.maxX - size.width - 2))
             let y = min(box.maxY - 2, max(origin.y + dy, box.minY + size.height + 2))
             Comments.setCardTopLeft(CGPoint(x: x, y: y), of: a)
+            cards.placementsChanged()
             cards.sync()
+            // A moved card may take a different width (and so height); clamp with its new size.
+            size = cards.cardRect(for: a, page: page).size
             autoscroll(with: e)
         }
         if moved {

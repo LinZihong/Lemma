@@ -20,7 +20,6 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     private var searchResults: [PDFSelection] = []
     private var searchIndex = 0
     private var lastQuery = ""
-    private var notesHidden = false
 
     private var lemmaDocument: LemmaDocument? { document as? LemmaDocument }
     private var sidebarItem: NSSplitViewItem { split.splitViewItems[0] }
@@ -91,7 +90,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             self?.cardPlacement(a, on: page) ?? (CGPoint(x: a.bounds.maxX, y: a.bounds.maxY), Settings.maxWidth)
         }
         reader.cards.onSync = { [weak self] in self?.positionEditor() }
-        reader.cards.onWillSync = { [weak self] in self?.placed = [:] }
+        reader.cards.onPlacementsChanged = { [weak self] in self?.placed = [:] }
 
         notesList.onSelect = { [weak self] a, page in self?.reveal(a, on: page) }
         notesList.onEdit = { [weak self] a in self?.beginEditing(a, isNew: false) }
@@ -147,7 +146,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     }
 
     private func buildToolbar() {
-        let toolbar = NSToolbar(identifier: "LemmaToolbar4")
+        // Each window its own identifier: toolbars sharing one mirror every item change
+        // (the search field would appear and vanish in all windows at once).
+        let toolbar = NSToolbar(identifier: "LemmaToolbar4-" + UUID().uuidString)
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
@@ -260,6 +261,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     private func notesChanged() {
         NotificationCenter.default.post(name: .lemmaNotesChanged, object: nil)
+        reader.cards.placementsChanged()
         reader.cards.sync()
     }
 
@@ -310,6 +312,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     func setOpen(_ a: PDFAnnotation, _ open: Bool) {
         let id = ObjectIdentifier(a)
         if open { openSet.insert(id); closedSet.remove(id) } else { openSet.remove(id); closedSet.insert(id) }
+        reader.cards.placementsChanged()
         reader.cards.sync()
     }
 
@@ -323,11 +326,13 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         for (a, _) in Comments.all(in: reader.document) where Comments.hasCard(a) {
             openSet.insert(ObjectIdentifier(a)); closedSet.remove(ObjectIdentifier(a))
         }
+        reader.cards.placementsChanged()
         reader.cards.sync()
     }
 
     @objc func closeAll(_ sender: Any?) {
         for (a, _) in Comments.all(in: reader.document) { openSet.remove(ObjectIdentifier(a)); closedSet.insert(ObjectIdentifier(a)) }
+        reader.cards.placementsChanged()
         reader.cards.sync()
     }
 
@@ -355,30 +360,43 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     private func computePlacement(_ a: PDFAnnotation, on page: PDFPage) -> (topLeft: CGPoint, width: CGFloat) {
         let box = page.bounds(for: reader.displayBox)
-        let width = min(Settings.maxWidth, 240)
-        if let p = Comments.cardTopLeft(a) { return (p, width) }
+        let width = Settings.maxWidth
+        // A card you dragged keeps its place, and as much width as fits to the page's edge.
+        if let p = Comments.cardTopLeft(a) { return (p, max(100, min(width, box.maxX - p.x - 4))) }
         let anchor = a.type == "Text" ? a.bounds : (Comments.lineRects(of: a).max(by: { $0.maxY < $1.maxY }) ?? a.bounds)
         let col = textColumn(near: anchor.maxY, on: page) ?? anchor
         var p: CGPoint
         var w = width
         let right = box.maxX - col.maxX - 18
-        if right >= 110 {
+        if a.type == "Text" {
+            // Beside its icon, never over it.
+            let fitsRight = anchor.maxX + 6 + min(width, 160) <= box.maxX - 4
+            w = fitsRight ? min(width, box.maxX - 4 - anchor.maxX - 6) : min(width, anchor.minX - 6 - box.minX - 4)
+            w = max(100, w)
+            let x = fitsRight ? anchor.maxX + 6 : anchor.minX - 6 - w
+            p = CGPoint(x: max(box.minX + 4, x), y: anchor.maxY)
+        } else if right >= 110 {
             p = CGPoint(x: col.maxX + 10, y: anchor.maxY + 2)
             w = min(width, right)
-        } else if a.type == "Text" {
-            let x = anchor.maxX + 6 + width <= box.maxX - 4 ? anchor.maxX + 6 : anchor.minX - 6 - width
-            p = CGPoint(x: max(box.minX + 4, x), y: anchor.maxY)
         } else {
-            p = CGPoint(x: max(box.minX + 4, min(anchor.minX, box.maxX - width - 4)), y: anchor.minY - 4)
+            // Below the whole passage, not just its first line.
+            p = CGPoint(x: max(box.minX + 4, min(anchor.minX, box.maxX - width - 4)), y: a.bounds.minY - 4)
         }
-        // Step down past other open cards on this page that come earlier in reading order.
-        for (other, otherPage) in Comments.all(in: page.document) where otherPage === page {
-            if other === a { break }
-            guard Comments.hasCard(other), isOpen(other) else { continue }
-            let r = reader.cards.cardRect(for: other, page: page)
-            let mine = CGRect(x: p.x, y: p.y - 30, width: w, height: 30)
-            if r.intersects(mine) { p.y = r.minY - 6 }
+        // Its real height, at this width (typesetting is cached).
+        let h = CardStyle.size(for: reader.cards.layout(for: a, page: page, width: w),
+                               author: CommentCards.author(of: a), fontSize: Settings.fontSize).height
+        // Step down past open cards earlier on this page until it overlaps none of them.
+        let earlier = Comments.onPage(page).prefix { $0 !== a }.filter { Comments.hasCard($0) && isOpen($0) }
+        let others = earlier.map { reader.cards.cardRect(for: $0, page: page) }
+        var moved = true, guardCount = 0
+        while moved && guardCount < others.count + 1 {
+            moved = false; guardCount += 1
+            for r in others where r.intersects(CGRect(x: p.x, y: p.y - h, width: w, height: h)) {
+                p.y = r.minY - 6; moved = true
+            }
         }
+        // Keep it on the page.
+        p.y = min(box.maxY - 2, max(p.y, box.minY + h + 2))
         return (p, w)
     }
 
@@ -396,6 +414,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     func setColorForDebug(_ c: NoteColor, of a: PDFAnnotation) { setColor(c, of: a) }
     private var editingIsNew = false
     private var editingOriginal = ""
+    /// The editor's first keystroke marked the document edited (so quitting or a crash
+    /// mid-edit doesn't lose the note); balanced again when the round ends.
+    private var editMarkedDirty = false
+    /// A save during the round wrote the draft into the note.
+    private var flushedDuringEdit = false
 
     @objc func addComment(_ sender: Any?) {
         if refuseIfReadOnly() { return }
@@ -427,9 +450,16 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         guard let page = a.page else { return }
         editingIsNew = isNew
         editingOriginal = Comments.source(a)
+        editMarkedDirty = false
+        flushedDuringEdit = false
         let ed = CommentEditor(annotation: a, source: editingOriginal, color: Comments.color(a))
-        ed.onCommit = { [weak self] text in self?.finishEditing(text) }
-        ed.onRevert = { [weak self] in self?.finishEditing(nil) }
+        ed.onCommit = { [weak self, weak ed] text in if let ed { self?.finishEditing(text, from: ed) } }
+        ed.onRevert = { [weak self, weak ed] in if let ed { self?.finishEditing(nil, from: ed) } }
+        ed.onFirstEdit = { [weak self] in
+            guard let self, !self.editMarkedDirty else { return }
+            self.editMarkedDirty = true
+            self.lemmaDocument?.updateChangeCount(.changeDone)
+        }
         ed.onColor = { [weak self, weak a] c in
             guard let self, let a else { return }
             self.setColor(c, of: a, undoable: !isNew)
@@ -439,6 +469,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         editor = ed
         reader.select(a)
         reader.cards.editing = a
+        reader.cards.placementsChanged()
         // Above the page, not in it: the page's view is magnified, and text fields belong at screen scale.
         reader.overlayParent.addSubview(ed)
         reader.cards.sync()
@@ -466,7 +497,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     func flushEditing() {
         guard let ed = editor else { return }
         let text = ed.textView.string
-        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { ed.annotation.contents = text }
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            ed.annotation.contents = text
+            flushedDuringEdit = true
+        }
     }
 
     /// Finishes the note being written (before closing the document).
@@ -477,23 +511,35 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         editor = nil
         reader.cards.editing = nil
         ed.removeFromSuperview()
+        if editMarkedDirty { lemmaDocument?.updateChangeCount(.changeUndone) }
+        editMarkedDirty = false
     }
 
-    /// `text` nil discards this round of edits.
-    private func finishEditing(_ text: String?) {
-        guard let ed = editor else { return }
+    /// `text` nil discards this round of edits. Only the current editor can finish.
+    private func finishEditing(_ text: String?, from ed: CommentEditor) {
+        guard ed === editor else { return }
         editor = nil
         reader.cards.editing = nil
+        reader.cards.placementsChanged()
         Fade.out(ed, duration: 0.12)
         let a = ed.annotation
+        // Start from what the note held before this round: a save may have written the draft in.
+        if flushedDuringEdit { a.contents = editingOriginal.isEmpty ? nil : editingOriginal }
+        // The keystroke mark is replaced by the undoable change below (or by nothing).
+        if editMarkedDirty { lemmaDocument?.updateChangeCount(.changeUndone); editMarkedDirty = false }
+        // If the draft reached the file but the round ends with no change, the file must be rewritten.
+        let rewriteFile = flushedDuringEdit
+        flushedDuringEdit = false
         guard let page = a.page else { reader.cards.sync(); return }
         let new = text ?? editingOriginal
         let empty = new.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let unchanged = new == editingOriginal || (empty && editingOriginal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         if editingIsNew {
             if empty {
                 // Nothing written: quietly take it away again.
                 page.removeAnnotation(a)
                 reader.select(nil)
+                if rewriteFile { lemmaDocument?.updateChangeCount(.changeDone) }
             } else {
                 a.contents = new
                 a.modificationDate = Date()
@@ -501,13 +547,16 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                 setOpen(a, true)
                 registerUndo(action: "Add Note") { $0.remove([(a, page)], action: "Add Note") }
             }
-        } else if new != editingOriginal {
+        } else if !unchanged {
             if empty && a.type == "Text" {
                 a.contents = editingOriginal
                 remove([(a, page)], action: "Delete Note")
             } else {
                 setSource(empty ? "" : new, of: a, previous: editingOriginal)
             }
+        } else if rewriteFile {
+            refreshNative(a)
+            lemmaDocument?.updateChangeCount(.changeDone)
         }
         notesChanged()
         if window?.firstResponder === ed.textView || window?.firstResponder == nil { window?.makeFirstResponder(reader) }
@@ -534,14 +583,17 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     private func setColor(_ color: NoteColor, of a: PDFAnnotation, undoable: Bool = true) {
         let old = a.color
         Comments.setColor(color, of: a)
+        let new = a.color
         a.page.map { reader.annotationsChanged(on: $0) }
-        if undoable {
-            registerUndo(action: "Change Color") { wc in
-                a.color = old
-                a.page.map { wc.reader.annotationsChanged(on: $0) }
-                wc.notesChanged()
-            }
-        }
+        if undoable { registerUndo(action: "Change Color") { $0.setRawColor(old, of: a, redo: new) } }
+        notesChanged()
+    }
+
+    /// Undo and redo of a colour change, each registering the other.
+    private func setRawColor(_ color: NSColor, of a: PDFAnnotation, redo other: NSColor) {
+        a.color = color
+        a.page.map { reader.annotationsChanged(on: $0) }
+        registerUndo(action: "Change Color") { $0.setRawColor(other, of: a, redo: color) }
         notesChanged()
     }
 
@@ -579,6 +631,13 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     }
 
     private func remove(_ items: [(PDFAnnotation, PDFPage)], action: String) {
+        // A new note still being written was never added as far as undo knows: discard it quietly.
+        if let ed = editor, editingIsNew, items.contains(where: { $0.0 === ed.annotation }) {
+            finishEditing(nil, from: ed)
+            let rest = items.filter { $0.0 !== ed.annotation }
+            if !rest.isEmpty { remove(rest, action: action) }
+            return
+        }
         for (a, p) in items {
             if a === reader.selectedComment { reader.select(nil) }
             if a === editor?.annotation { cancelEditing() }
@@ -590,6 +649,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     private func moveCard(_ a: PDFAnnotation, to p: CGPoint?, from old: CGPoint?) {
         Comments.setCardTopLeft(p, of: a)
+        reader.cards.placementsChanged()
         reader.cards.sync()
         registerUndo(action: "Move Note") { $0.moveCard(a, to: old, from: p) }
     }
@@ -710,11 +770,15 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     /// slides, in the same animation, and you stay at the same spot.
     private var lastSidebarWidth: CGFloat = 250
 
-    func keepingPlace(_ change: () -> Void) {
-        let dest = reader.currentDestination
+    func keepingPlace(_ change: () -> Void) { keepingPlace(change, restore: true) }
+
+    /// `restore` false: the caller moves the view itself (search goes to its match).
+    func keepingPlace(_ change: () -> Void, restore: Bool) {
+        let dest = restore ? reader.currentDestination : nil
         let auto = reader.autoScales
         let opening = sidebarItem.isCollapsed
-        if !opening { lastSidebarWidth = max(200, navigator.view.frame.width) }
+        // The sidebar keeps its width while collapsed, so this is right for opening too.
+        if navigator.view.frame.width > 1 { lastSidebarWidth = navigator.view.frame.width }
         guard auto, !Glide.reduceMotion, let scroll = reader.documentView?.enclosingScrollView, scroll.allowsMagnification else {
             change()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -743,9 +807,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         })
     }
 
-    private func setCollapsed(_ item: NSSplitViewItem, _ collapsed: Bool) {
+    private func setCollapsed(_ item: NSSplitViewItem, _ collapsed: Bool, restore: Bool = true) {
         guard item.isCollapsed != collapsed else { return }
-        keepingPlace { item.animator().isCollapsed = collapsed }
+        keepingPlace({ item.animator().isCollapsed = collapsed }, restore: restore)
     }
 
     // MARK: Paper macros
@@ -787,12 +851,6 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     @objc func deleteSelectedComment(_ sender: Any?) { if let a = reader.selectedComment { deleteComment(a) } }
     @objc func toggleSelectedComment(_ sender: Any?) { if let a = reader.selectedComment { self.reader(self.reader, toggle: a) } }
 
-    @objc func toggleCommentsVisible(_ sender: Any?) {
-        commitEditing()
-        notesHidden.toggle()
-        reader.notesHidden = notesHidden
-        if notesHidden { reader.select(nil) }
-    }
 
     @objc func showThumbnails(_ sender: Any?) { showNavigator(.thumbnails) }
     @objc func showOutline(_ sender: Any?) { showNavigator(.outline) }
@@ -868,9 +926,13 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                                     fontSize: Settings.fontSize, maxWidth: max(40, p.width - 2 * CardStyle.padX))
             let card = BakedCard(layout: layout, color: Comments.color(a), author: CommentCards.author(of: a),
                                  fontSize: Settings.fontSize, topLeft: p.topLeft, source: Comments.source(a))
-            // The copy's own note (same place in the page's list).
-            let i = livePage.annotations.firstIndex { $0 === a }
-            let twin = i.flatMap { $0 < page.annotations.count ? page.annotations[$0] : nil }
+            // The copy's own note: the same /NM, or failing that the same kind in the same place.
+            let nm = a.value(forAnnotationKey: Comments.nameKey) as? String
+            let twin = page.annotations.first { t in
+                if let nm, let tnm = t.value(forAnnotationKey: Comments.nameKey) as? String { return tnm == nm }
+                return t.type == a.type && abs(t.bounds.minX - a.bounds.minX) < 0.5 && abs(t.bounds.minY - a.bounds.minY) < 0.5
+                    && abs(t.bounds.width - a.bounds.width) < 0.5 && t.contents == a.contents
+            }
             work.append((page, card, twin))
         }
         for (page, card, twin) in work {
@@ -900,6 +962,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     /// Every note, in reading order, as Markdown with LaTeX math.
     @objc func exportNotes(_ sender: Any?) {
+        commitEditing()
         guard let window, let doc = reader.document else { return }
         let items = Comments.all(in: doc)
         guard !items.isEmpty else { NSSound.beep(); return }
@@ -916,9 +979,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         let panel = NSSavePanel()
         panel.nameFieldStringValue = ((title as NSString).deletingPathExtension) + " — notes.md"
         panel.allowedContentTypes = [.init(filenameExtension: "md") ?? .plainText]
-        panel.beginSheetModal(for: window) { resp in
+        panel.beginSheetModal(for: window) { [weak self] resp in
             guard resp == .OK, let url = panel.url else { return }
-            try? md.write(to: url, atomically: true, encoding: .utf8)
+            do { try md.write(to: url, atomically: true, encoding: .utf8) } catch { self?.presentError(error) }
         }
     }
 
@@ -935,6 +998,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     }
 
     private func collapseSearch() {
+        // Clearing the text while typing is not the end of a search.
+        if let field = searchItem?.searchField, field.currentEditor() != nil { return }
         guard let toolbar = window?.toolbar, (searchItem?.searchField.stringValue ?? "").isEmpty,
               let i = toolbar.items.firstIndex(where: { $0.itemIdentifier == .search }) else { return }
         toolbar.removeItem(at: i)
@@ -1002,6 +1067,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             if !searchResults.isEmpty { showSearchSidebar(q) } else { endSearchSidebar() }
         } else if !searchResults.isEmpty {
             searchIndex = (searchIndex + step + searchResults.count) % searchResults.count
+            // The results list was put away (another sidebar tab): bring it back.
+            if !navigator.showingResults { showSearchSidebar(q) }
         }
         guard !searchResults.isEmpty else {
             reader.highlightedSelections = nil
@@ -1026,7 +1093,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     private func showSearchSidebar(_ q: String) {
         if sidebarWasCollapsed == nil { sidebarWasCollapsed = sidebarItem.isCollapsed }
-        setCollapsed(sidebarItem, false)
+        setCollapsed(sidebarItem, false, restore: false)
         navigator.showResults(searchResults, query: q)
     }
 
@@ -1086,9 +1153,6 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         case #selector(setDisplayMode(_:)):
             item.state = reader.displayMode.rawValue == item.tag ? .on : .off
             return true
-        case #selector(toggleCommentsVisible(_:)):
-            item.title = notesHidden ? "Show Notes on Page" : "Hide Notes on Page"
-            return true
         case #selector(showThumbnails(_:)), #selector(showOutline(_:)), #selector(showComments(_:)):
             let mode: SidebarMode = item.action == #selector(showThumbnails(_:)) ? .thumbnails
                 : item.action == #selector(showOutline(_:)) ? .outline : .notes
@@ -1133,4 +1197,5 @@ extension DocumentWindowController {
         tv.didChangeText()
     }
     func debugSetColor(_ c: NoteColor, of a: PDFAnnotation) { setColorForDebug(c, of: a) }
+    func debugRevert() { debugEditor?.revert() }
 }

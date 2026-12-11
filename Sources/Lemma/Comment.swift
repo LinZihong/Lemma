@@ -77,11 +77,15 @@ enum Comments {
         var out: [(PDFAnnotation, PDFPage)] = []
         for i in 0..<doc.pageCount {
             guard let page = doc.page(at: i) else { continue }
-            out += page.annotations.filter(isComment)
-                .sorted { abs($0.bounds.maxY - $1.bounds.maxY) > 2 ? $0.bounds.maxY > $1.bounds.maxY : $0.bounds.minX < $1.bounds.minX }
-                .map { ($0, page) }
+            out += onPage(page).map { ($0, page) }
         }
         return out
+    }
+
+    /// The comments on one page, top to bottom.
+    static func onPage(_ page: PDFPage) -> [PDFAnnotation] {
+        page.annotations.filter(isComment)
+            .sorted { abs($0.bounds.maxY - $1.bounds.maxY) > 2 ? $0.bounds.maxY > $1.bounds.maxY : $0.bounds.minX < $1.bounds.minX }
     }
 
     /// One Highlight for a whole selection, however many lines it spans (so other
@@ -133,7 +137,10 @@ enum Comments {
     static func migrateLegacy(in doc: PDFDocument) -> Bool {
         let texKey = PDFAnnotationKey(rawValue: "/LemmaTeX")
         let linkKey = PDFAnnotationKey(rawValue: "/LemmaLink")
+        let convertedKey = PDFAnnotationKey(rawValue: "/LemmaConverted")
+        func norm(_ s: String?) -> String { (s ?? "").replacingOccurrences(of: "\r", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines) }
         var changed = false
+        // Linked highlights on every page (a passage may cross a page break).
         var highlightsByLink: [String: [(PDFAnnotation, PDFPage)]] = [:]
         for i in 0..<doc.pageCount {
             guard let page = doc.page(at: i) else { continue }
@@ -141,35 +148,65 @@ enum Comments {
                 if let l = a.value(forAnnotationKey: linkKey) as? String { highlightsByLink[l, default: []].append((a, page)) }
             }
         }
+        /// One highlight for several line highlights on one page.
+        func merge(_ group: [(PDFAnnotation, PDFPage)]) -> PDFAnnotation {
+            let first = group[0].0
+            var rects: [CGRect] = []
+            for (h, _) in group { rects += lineRects(of: h) }
+            let union = rects.dropFirst().reduce(rects[0]) { $0.union($1) }
+            var quads: [NSValue] = []
+            for b in rects {
+                let r = b.offsetBy(dx: -union.minX, dy: -union.minY)
+                quads += [NSPoint(x: r.minX, y: r.maxY), NSPoint(x: r.maxX, y: r.maxY),
+                          NSPoint(x: r.minX, y: r.minY), NSPoint(x: r.maxX, y: r.minY)].map { NSValue(point: $0) }
+            }
+            first.bounds = union
+            first.quadrilateralPoints = quads
+            first.removeValue(forAnnotationKey: linkKey)
+            for (h, p) in group.dropFirst() { p.removeAnnotation(h) }
+            return first
+        }
         for i in 0..<doc.pageCount {
             guard let page = doc.page(at: i) else { continue }
             for stampAnnotation in page.annotations {
                 guard let tex = stampAnnotation.value(forAnnotationKey: texKey) as? String else { continue }
                 // If another reader edited the note text, that edit wins.
                 var source = tex
-                if let c = stampAnnotation.contents, !c.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { source = c }
+                if let c = stampAnnotation.contents, !norm(c).isEmpty { source = c }
                 let color = NoteColor(rawValue: (stampAnnotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/LemmaColor")) as? String) ?? "") ?? .yellow
                 let cardAt = CGPoint(x: stampAnnotation.bounds.minX, y: stampAnnotation.bounds.maxY)
                 let link = stampAnnotation.value(forAnnotationKey: linkKey) as? String
-                let linked = link.flatMap { highlightsByLink[$0] }?.filter { $0.1 === page } ?? []
-                if let (first, _) = linked.first {
-                    // Merge the per-line highlights into the first one.
-                    var rects: [CGRect] = []
-                    for (h, _) in linked { rects += lineRects(of: h) }
-                    let union = rects.dropFirst().reduce(rects[0]) { $0.union($1) }
-                    var quads: [NSValue] = []
-                    for b in rects {
-                        let r = b.offsetBy(dx: -union.minX, dy: -union.minY)
-                        quads += [NSPoint(x: r.minX, y: r.maxY), NSPoint(x: r.maxX, y: r.maxY),
-                                  NSPoint(x: r.minX, y: r.minY), NSPoint(x: r.maxX, y: r.minY)].map { NSValue(point: $0) }
+                let linked = link.flatMap { highlightsByLink[$0] } ?? []
+                // Lemma 1 kept a folded note's text on its highlights too, where Preview could edit it.
+                if let edited = linked.compactMap({ $0.0.contents }).first(where: { !norm($0).isEmpty && norm($0) != norm(tex) }) {
+                    source = edited
+                }
+                if !linked.isEmpty {
+                    // The highlights on the note's own page (or else the first page) carry the note;
+                    // those on other pages stay as plain highlights.
+                    var byPage: [ObjectIdentifier: [(PDFAnnotation, PDFPage)]] = [:]
+                    var order: [ObjectIdentifier] = []
+                    for item in linked {
+                        let k = ObjectIdentifier(item.1)
+                        if byPage[k] == nil { order.append(k) }
+                        byPage[k, default: []].append(item)
                     }
-                    first.bounds = union
-                    first.quadrilateralPoints = quads
-                    first.contents = source
-                    if let who = stampAnnotation.userName { first.userName = who }
-                    first.removeValue(forAnnotationKey: linkKey)
-                    setCardTopLeft(cardAt, of: first)
-                    for (h, p) in linked.dropFirst() { p.removeAnnotation(h) }
+                    let mainKey = byPage[ObjectIdentifier(page)] != nil ? ObjectIdentifier(page) : order[0]
+                    for k in order {
+                        let h = merge(byPage[k]!)
+                        if k == mainKey {
+                            h.contents = source
+                            if let who = stampAnnotation.userName { h.userName = who }
+                            if byPage[k]![0].1 === page { setCardTopLeft(cardAt, of: h) }
+                        } else {
+                            h.contents = nil
+                        }
+                    }
+                } else if let original = page.annotations.first(where: { $0.value(forAnnotationKey: convertedKey) != nil
+                            && (norm($0.contents) == norm(tex) || norm($0.contents) == norm(source)) }) {
+                    // A colleague's note that Lemma 1 had turned into LaTeX: the note goes back onto it.
+                    original.contents = source
+                    original.removeValue(forAnnotationKey: convertedKey)
                 } else {
                     let t = makeSticky(at: CGPoint(x: cardAt.x - 24, y: cardAt.y), color: color)
                     t.contents = source

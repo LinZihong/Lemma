@@ -27,6 +27,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { false }
 
+    /// A note being written is finished before quitting, so it is saved with the document.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        for doc in NSDocumentController.shared.documents {
+            for wc in doc.windowControllers { (wc as? DocumentWindowController)?.commitEditing() }
+        }
+        return .terminateNow
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag { NSDocumentController.shared.openDocument(nil) }
         return false
@@ -157,7 +165,6 @@ enum MainMenu {
         m.addItem(item("Single Page", #selector(DocumentWindowController.setDisplayMode(_:)), "", tag: 0))
         m.addItem(item("Two Pages", #selector(DocumentWindowController.setDisplayMode(_:)), "", tag: 3))
         m.addItem(.separator())
-        m.addItem(item("Hide Notes on Page", #selector(DocumentWindowController.toggleCommentsVisible(_:)), "h", [.command, .shift]))
         m.addItem(.separator())
         m.addItem(item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]))
         return m
