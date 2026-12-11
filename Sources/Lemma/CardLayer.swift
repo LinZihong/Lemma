@@ -9,6 +9,7 @@ final class CommentCards {
     private weak var reader: ReaderView?
     private var cards: [ObjectIdentifier: CardView] = [:]
     private var boxes: [ObjectIdentifier: ForeignTextView] = [:]
+    private var stickyIcons: [ObjectIdentifier: StickyIconView] = [:]
     private var linkView: PassageLinkView?
     private var observers: [NSObjectProtocol] = []
     private var layouts: [ObjectIdentifier: (key: String, layout: NoteLayout)] = [:]
@@ -51,8 +52,9 @@ final class CommentCards {
     func reset() {
         cards.values.forEach { $0.removeFromSuperview() }
         boxes.values.forEach { $0.removeFromSuperview() }
+        stickyIcons.values.forEach { $0.removeFromSuperview() }
         linkView?.removeFromSuperview(); linkView = nil
-        cards = [:]; boxes = [:]; layouts = [:]
+        cards = [:]; boxes = [:]; stickyIcons = [:]; layouts = [:]
         placementsChanged()
         sync()
     }
@@ -104,6 +106,7 @@ final class CommentCards {
         guard let reader, let doc = reader.document else { return }
         let host = reader.pageLayer
         var seen = Set<ObjectIdentifier>()
+        var seenIcons = Set<ObjectIdentifier>()
         let visible = host.convert(reader.bounds, from: reader).insetBy(dx: -60, dy: -60)
         if !reader.notesHidden {
             for page in reader.visiblePages where doc.index(for: page) != NSNotFound {
@@ -121,6 +124,21 @@ final class CommentCards {
                         continue
                     }
                     guard Comments.hasCard(a) else { continue }
+                    // PDFKit draws a sticky note's icon from a small bitmap (jagged, and black when the
+                    // note has no colour). On screen Lemma draws it crisply on top; the file is untouched.
+                    if a.type == "Text" {
+                        // The bubble covers PDFKit's icon entirely; its tail hangs below.
+                        let b = a.bounds.insetBy(dx: -1.5, dy: -1.5)
+                        let tail = b.width * StickyIconView.tailRatio
+                        let f = CGRect(x: b.minX, y: b.minY - tail, width: b.width, height: b.height + tail).applying(map).integral
+                        if f.intersects(visible) {
+                            let id = ObjectIdentifier(a); seenIcons.insert(id)
+                            let v = stickyIcons[id] ?? { let v = StickyIconView(); host.addSubview(v); stickyIcons[id] = v; return v }()
+                            if v.superview !== host { host.addSubview(v) }
+                            if v.frame != f { v.frame = f }
+                            v.color = Comments.color(a)
+                        }
+                    }
                     guard isOpen(a), a !== editing else { continue }
                     let r = cardRect(for: a, page: page)
                     let rect = r.applying(map).insetBy(dx: -CardView.room, dy: -CardView.room).integral
@@ -141,6 +159,7 @@ final class CommentCards {
         }
         for (id, v) in cards where !seen.contains(id) { v.removeFromSuperview(); cards[id] = nil }
         for (id, v) in boxes where !seen.contains(id) { v.removeFromSuperview(); boxes[id] = nil }
+        for (id, v) in stickyIcons where !seenIcons.contains(id) { v.removeFromSuperview(); stickyIcons[id] = nil }
         syncLink()
         onSync?()
     }
@@ -164,6 +183,43 @@ final class CommentCards {
         v.passage = passage.map { $0.applying(local) }
         v.card = card?.applying(local)
         v.needsDisplay = true
+    }
+}
+
+/// A sticky note's icon, drawn crisply at any zoom in the style of PDFKit's own note icon
+/// for highlights: a rounded speech bubble with two lines.
+final class StickyIconView: NSView {
+    /// The tail's height, as a fraction of the bubble's width.
+    static let tailRatio: CGFloat = 0.17
+    var color: NoteColor = .yellow { didSet { if color != oldValue { needsDisplay = true } } }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override var isOpaque: Bool { false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let r = bounds
+        let u = r.width / 20
+        let tailH = r.width * StickyIconView.tailRatio
+        let body = CGRect(x: r.minX, y: r.minY + tailH, width: r.width, height: r.height - tailH)
+        let bubble = NSBezierPath(roundedRect: body, xRadius: 4.5 * u, yRadius: 4.5 * u)
+        let tail = NSBezierPath()
+        tail.move(to: CGPoint(x: body.minX + 4 * u, y: body.minY + 1))
+        tail.line(to: CGPoint(x: body.minX + 3.5 * u, y: r.minY + 0.5))
+        tail.line(to: CGPoint(x: body.minX + 9 * u, y: body.minY + 1))
+        tail.close()
+        bubble.append(tail)
+        let fill = color.accent.blended(withFraction: 0.25, of: .white) ?? color.accent
+        fill.setFill()
+        bubble.fill()
+        (color.accent.shadow(withLevel: 0.25) ?? color.accent).withAlphaComponent(0.55).setStroke()
+        bubble.lineWidth = max(0.5, 0.6 * u)
+        bubble.stroke()
+        NSColor.white.withAlphaComponent(0.92).setFill()
+        let lineH = max(1, 1.6 * u)
+        for (i, w) in [CGFloat(10), 7].enumerated() {
+            let y = body.midY + (i == 0 ? 1.6 * u : -2.4 * u)
+            NSBezierPath(roundedRect: CGRect(x: body.minX + 4.5 * u, y: y, width: w * u, height: lineH),
+                         xRadius: lineH / 2, yRadius: lineH / 2).fill()
+        }
     }
 }
 

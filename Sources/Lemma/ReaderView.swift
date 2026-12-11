@@ -98,7 +98,64 @@ final class ReaderView: PDFView {
 
     // MARK: Mouse
 
+    // MARK: PDFKit's note icon
+
+    /// PDFKit shows a highlight's note icon as a small view of its own; a click on it would open
+    /// PDFKit's yellow popup. Lemma keeps the icon (it is what Preview shows) but takes the click,
+    /// so the icon opens and closes Lemma's card instead.
+    private weak var clickedIcon: NSView?
+
+    private static func isNoteIcon(_ v: NSView) -> Bool {
+        var view: NSView? = v
+        for _ in 0..<3 {
+            guard let x = view else { return false }
+            if NSStringFromClass(type(of: x)).contains("CursorManagingImageView") { return true }
+            view = x.superview
+        }
+        return false
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let v = super.hitTest(point)
+        if let v, v !== self, ReaderView.isNoteIcon(v) {
+            clickedIcon = v
+            return self
+        }
+        return v
+    }
+
+    /// The note whose icon this is: the commented annotation nearest to it on its page.
+    private func comment(forIcon icon: NSView) -> (PDFAnnotation, PDFPage)? {
+        let r = convert(icon.convert(icon.bounds, to: nil), from: nil)
+        guard let page = page(for: CGPoint(x: r.midX, y: r.midY), nearest: true) else { return nil }
+        let pr = convert(r, to: page)
+        let c = CGPoint(x: pr.midX, y: pr.midY)
+        func distance(_ b: CGRect) -> CGFloat {
+            let dx = max(b.minX - c.x, 0, c.x - b.maxX), dy = max(b.minY - c.y, 0, c.y - b.maxY)
+            return hypot(dx, dy)
+        }
+        let best = page.annotations.filter { Comments.hasCard($0) }.min { distance($0.bounds) < distance($1.bounds) }
+        guard let best, distance(best.bounds) < 40 else { return nil }
+        return (best, page)
+    }
+
+    /// Set when Lemma handled a mouse down itself, so the matching up never reaches PDFKit.
+    private var ownsClick = false
+
+    override func mouseUp(with event: NSEvent) {
+        if ownsClick { ownsClick = false; return }
+        super.mouseUp(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        if ownsClick { return }
+        super.mouseDragged(with: event)
+    }
+
     override func mouseDown(with event: NSEvent) {
+        ownsClick = false
+        let icon = clickedIcon
+        clickedIcon = nil
         linkPreview.close()
         noteDelegate?.readerWillHandleClick(self)
         window?.makeFirstResponder(self)
@@ -109,10 +166,18 @@ final class ReaderView: PDFView {
             if let (page, pp) = hit { noteDelegate?.reader(self, placeCommentAt: pp, on: page) }
             return
         }
+        // PDFKit's note icon: Lemma's card opens or closes, never PDFKit's popup.
+        if let icon, let (a, _) = comment(forIcon: icon) {
+            ownsClick = true
+            select(a)
+            if event.clickCount >= 2 { noteDelegate?.reader(self, edit: a) } else { noteDelegate?.reader(self, toggle: a) }
+            return
+        }
         guard let (page, pp) = hit, !notesHidden else { select(nil); super.mouseDown(with: event); return }
 
         // An open card: select, drag to move, double-click to edit.
         if let a = cards.card(at: pp, on: page) {
+            ownsClick = true
             select(a)
             if event.clickCount >= 2 { noteDelegate?.reader(self, edit: a); return }
             trackCardDrag(of: a, on: page, from: pp)
@@ -120,6 +185,7 @@ final class ReaderView: PDFView {
         }
         // A note bubble or sticky note: open or close its card.
         if let a = commentIcon(at: pp, on: page) {
+            ownsClick = true
             select(a)
             if event.clickCount >= 2 { noteDelegate?.reader(self, edit: a) } else { noteDelegate?.reader(self, toggle: a) }
             return
@@ -228,9 +294,12 @@ final class ReaderView: PDFView {
 
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
-        case 53: // Esc
+        case 53: // Esc closes the selected note's card, then lets go of the note
             if isPlacingNote { isPlacingNote = false; return }
-            if selectedComment != nil { select(nil); return }
+            if let a = selectedComment {
+                if cards.isOpen(a) { noteDelegate?.reader(self, toggle: a) } else { select(nil) }
+                return
+            }
         case 51, 117: // Delete, Forward Delete
             if let a = selectedComment { select(nil); noteDelegate?.reader(self, delete: a); return }
         case 36, 76: // Return, Enter

@@ -340,6 +340,27 @@ enum SelfTest {
                 print("click sticky icon -> open \(wc.isOpen(st)); annotations added by PDFKit: \(sp.annotations.count - before)")
             }
         }))
+        // A real click on PDFKit's own note icon view goes through the window's hit-testing.
+        var iconState: Bool?
+        steps.append((0.4, {
+            guard let wc = wc(), let w = wc.window, let hl = comments().first(where: { $0.type == "Highlight" }) else { return }
+            var icons: [NSView] = []
+            func walk(_ v: NSView) { for s in v.subviews { if NSStringFromClass(type(of: s)).contains("CursorManagingImageView") { icons.append(s) }; walk(s) } }
+            walk(wc.reader)
+            print("PDFKit note icon views: \(icons.count)")
+            guard let icon = icons.first else { return }
+            iconState = wc.isOpen(hl)
+            let c = icon.convert(CGPoint(x: icon.bounds.midX, y: icon.bounds.midY), to: nil)
+            for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                NSApp.postEvent(NSEvent.mouseEvent(with: t, location: c, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
+            }
+        }))
+        steps.append((0.6, {
+            guard let wc = wc(), let hl = comments().first(where: { $0.type == "Highlight" }), let before = iconState else { return }
+            print("real click on PDFKit's icon toggles Lemma's card: \(wc.isOpen(hl) != before) (was open \(before))")
+            snap("07a-icon-clicked")
+        }))
         steps.append((0.6, { snap("07b-clicked") }))
         steps.append((0.2, { wc()?.showThumbnails(nil) }))
         steps.append((0.8, { snap("07c-thumbnails") }))
