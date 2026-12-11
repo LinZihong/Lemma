@@ -39,12 +39,14 @@ enum Fonts {
     }
 
     /// TeX's math has a small x-height (0.43 em); beside a text face with a larger one it looks
-    /// a size too small. As MathJax does in browsers, scale math to the text's x-height (within reason).
+    /// a size too small. Matching x-heights alone (as MathJax does in browsers) makes math capitals
+    /// and digits too tall, so split the difference between the x-height and cap-height ratios.
     private static var mathScales: [Settings.ProseFont: CGFloat] = [:]
     static var mathScale: CGFloat {
         let choice = Settings.proseFont
         if let s = mathScales[choice] { return s }
-        let s = min(1.12, max(1, text(size: 100).xHeight / 43.06))
+        let f = text(size: 100)
+        let s = min(1.12, max(1, ((f.xHeight / 43.06) * (f.capHeight / 68.33)).squareRoot()))
         mathScales[choice] = s
         return s
     }

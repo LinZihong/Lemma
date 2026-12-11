@@ -8,7 +8,7 @@ It works like Preview, plus LaTeX notes.
 - **Note on a passage:** select text and press **⌃⌘N** (or the **Note** button). The passage is highlighted and you write the note straight away.
 - **Note anywhere:** press ⌃⌘N with nothing selected, then click on the page. This makes a sticky note.
 - **Write:** type normal text, with math between `$…$` or `\[…\]`. While you write, the note shows only its LaTeX source; it is typeset when you finish with **⌘↩**, **Esc** or a click on the page. **⌘.** discards the edit. A new note you leave empty disappears.
-- **Reading notes:** notes are folded, as in Preview. A note on a passage shows a small mark in the margin beside the passage; click the mark or the passage to open the typeset note, and click again to close it. Settings → Showing notes can open them all by default. **⌥⇧⌘→ / ←** opens or closes every note.
+- **Reading notes:** notes are folded, as in Preview: a note on a passage shows the same small note icon Preview draws at the end of the passage. Click the icon or the passage to open the typeset note, and click again to close it. Settings → Showing notes can open them all by default. **⌥⇧⌘→ / ←** opens or closes every note.
 - **Color:** a note and its highlight are one thing and share one color; change it from the editor's swatches or the note's menu.
 - **Navigate:** **⌃⌘↓/↑** jumps to the next or previous note and opens it. Hovering a reference such as “Theorem 2.1”, “(3.4)” or “[12]” previews its target; **⌘[** comes back after you follow one.
 - **Sidebar** (one, on the left): contents, pages and notes (⌥⌘2, ⌥⌘3, ⌥⌘4). The notes list shows every note in reading order, typeset, with a filter (⌥⌘F). Search results take the sidebar over while you search.

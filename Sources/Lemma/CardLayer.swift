@@ -9,7 +9,6 @@ final class CommentCards {
     private weak var reader: ReaderView?
     private var cards: [ObjectIdentifier: CardView] = [:]
     private var boxes: [ObjectIdentifier: ForeignTextView] = [:]
-    private var badges: [ObjectIdentifier: NoteBadgeView] = [:]
     private var linkView: PassageLinkView?
     private var observers: [NSObjectProtocol] = []
     private var layouts: [ObjectIdentifier: (key: String, layout: NoteLayout)] = [:]
@@ -50,9 +49,8 @@ final class CommentCards {
     func reset() {
         cards.values.forEach { $0.removeFromSuperview() }
         boxes.values.forEach { $0.removeFromSuperview() }
-        badges.values.forEach { $0.removeFromSuperview() }
         linkView?.removeFromSuperview(); linkView = nil
-        cards = [:]; boxes = [:]; badges = [:]; layouts = [:]; columnEdge = [:]
+        cards = [:]; boxes = [:]; layouts = [:]
         sync()
     }
 
@@ -78,26 +76,12 @@ final class CommentCards {
         return CGRect(x: p.topLeft.x, y: p.topLeft.y - size.height, width: size.width, height: size.height)
     }
 
-    private var columnEdge: [ObjectIdentifier: (CGRect, CGFloat)] = [:]
-
-    /// Where the note mark of a commented passage sits (page space): in the right margin,
-    /// level with the passage's first line. Screen-sized, so its page size follows the zoom.
-    func badgeRect(for a: PDFAnnotation, page: PDFPage) -> CGRect? {
-        guard let reader, a.type != "Text", let top = Comments.lineRects(of: a).max(by: { $0.maxY < $1.maxY }) else { return nil }
-        let id = ObjectIdentifier(a)
-        let edge: CGFloat
-        if let c = columnEdge[id], c.0 == a.bounds { edge = c.1 } else {
-            let box = page.bounds(for: reader.displayBox)
-            let band = CGRect(x: box.minX, y: top.midY - 60, width: box.width, height: 120)
-            let col = page.selection(for: band)?.bounds(for: page)
-            edge = max(top.maxX, (col?.width ?? 0) > 40 ? col!.maxX : top.maxX)
-            columnEdge[id] = (a.bounds, edge)
-        }
-        let s = max(reader.scaleFactor, 0.1)
-        let w = NoteBadgeView.size.width / s, h = NoteBadgeView.size.height / s
-        let box = page.bounds(for: reader.displayBox)
-        let x = min(edge + 6 / s, box.maxX - w - 2)
-        return CGRect(x: x, y: top.midY - h / 2, width: w, height: h)
+    /// Where PDFKit draws its note icon for a commented passage (page space): just above the
+    /// top-right corner of the highlight, as in Preview. It scales with the page (about 13 pt).
+    func iconRect(for a: PDFAnnotation) -> CGRect? {
+        guard a.type != "Text", Comments.markupTypes.contains(a.type ?? "") else { return nil }
+        let b = a.bounds
+        return CGRect(x: b.maxX + 1, y: b.maxY + 1, width: 15, height: 15)
     }
 
     /// The topmost open card under a page point.
@@ -114,7 +98,6 @@ final class CommentCards {
         guard let reader, let doc = reader.document else { return }
         let host = reader.pageLayer
         var seen = Set<ObjectIdentifier>()
-        var seenBadges = Set<ObjectIdentifier>()
         let visible = host.convert(reader.bounds, from: reader).insetBy(dx: -60, dy: -60)
         if !reader.notesHidden {
             for page in reader.visiblePages where doc.index(for: page) != NSNotFound {
@@ -132,20 +115,6 @@ final class CommentCards {
                         continue
                     }
                     guard Comments.hasCard(a) else { continue }
-                    // PDFKit marks sticky notes itself but not a note on a highlight: Lemma marks
-                    // those in the margin beside the passage, where a click opens the note.
-                    if a.type != "Text", !(isOpen(a) || a === editing), let br = badgeRect(for: a, page: page) {
-                        let c = toHost(CGPoint(x: br.midX, y: br.midY))
-                        let size = NoteBadgeView.size
-                        let f = CGRect(x: c.x - size.width / 2, y: c.y - size.height / 2, width: size.width, height: size.height).integral
-                        if f.intersects(visible) {
-                            let id = ObjectIdentifier(a); seenBadges.insert(id)
-                            let b = badges[id] ?? { let b = NoteBadgeView(); host.addSubview(b); badges[id] = b; return b }()
-                            if b.superview !== host { host.addSubview(b) }
-                            if b.frame != f { b.frame = f }
-                            b.color = Comments.color(a)
-                        }
-                    }
                     guard isOpen(a), a !== editing else { continue }
                     let r = cardRect(for: a, page: page)
                     let rect = r.applying(map).insetBy(dx: -CardView.room, dy: -CardView.room).integral
@@ -166,7 +135,6 @@ final class CommentCards {
         }
         for (id, v) in cards where !seen.contains(id) { v.removeFromSuperview(); cards[id] = nil }
         for (id, v) in boxes where !seen.contains(id) { v.removeFromSuperview(); boxes[id] = nil }
-        for (id, v) in badges where !seenBadges.contains(id) { v.removeFromSuperview(); badges[id] = nil }
         syncLink()
         onSync?()
     }
@@ -190,36 +158,6 @@ final class CommentCards {
         v.passage = passage.map { $0.applying(local) }
         v.card = card?.applying(local)
         v.needsDisplay = true
-    }
-}
-
-/// The small note mark beside a commented passage (screen-sized, so it stays legible at any zoom).
-final class NoteBadgeView: NSView {
-    static let size = CGSize(width: 15, height: 13)
-    var color: NoteColor = .yellow { didSet { if color != oldValue { needsDisplay = true } } }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override var isOpaque: Bool { false }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let r = bounds.insetBy(dx: 1, dy: 1)
-        // A speech bubble: rounded body above, a small tail at lower left.
-        let body = CGRect(x: r.minX, y: r.minY + 3, width: r.width, height: r.height - 3)
-        let path = NSBezierPath(roundedRect: body, xRadius: 3, yRadius: 3)
-        let tail = NSBezierPath()
-        tail.move(to: CGPoint(x: body.minX + 3, y: body.minY + 0.5))
-        tail.line(to: CGPoint(x: body.minX + 2.5, y: r.minY))
-        tail.line(to: CGPoint(x: body.minX + 7, y: body.minY + 0.5))
-        tail.close()
-        path.append(tail)
-        color.accent.setFill()
-        path.fill()
-        color.accent.shadow(withLevel: 0.35)?.setStroke()
-        path.lineWidth = 0.5
-        path.stroke()
-        NSColor.white.withAlphaComponent(0.9).setFill()
-        for (i, w) in [CGFloat(7), 5].enumerated() {
-            NSBezierPath(rect: CGRect(x: body.minX + 3, y: body.maxY - 4 - CGFloat(i) * 2.5, width: w, height: 1)).fill()
-        }
     }
 }
 

@@ -14,8 +14,12 @@ enum RenderTest {
             for a in doc.page(at: i)!.annotations {
                 let card = Comments.cardTopLeft(a).map { " card=\(Int($0.x)),\(Int($0.y))" } ?? ""
                 print("p\(i + 1) \(a.type ?? "?") comment=\(Comments.isComment(a)) quads=\(Comments.lineRects(of: a).count)"
-                      + " color=\(Comments.color(a).rawValue)\(card) contents=\((a.contents ?? "").prefix(60).replacingOccurrences(of: "\n", with: "⏎"))")
+                      + " color=\(Comments.color(a).rawValue)\(card) popup=\(a.popup != nil) contents=\((a.contents ?? "").prefix(60).replacingOccurrences(of: "\n", with: "⏎"))")
             }
+        }
+        if let i = CommandLine.arguments.firstIndex(of: path), i + 1 < CommandLine.arguments.count {
+            doc.write(to: URL(fileURLWithPath: CommandLine.arguments[i + 1]))
+            print("wrote", CommandLine.arguments[i + 1])
         }
         exit(0)
     }

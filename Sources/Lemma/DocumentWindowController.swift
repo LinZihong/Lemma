@@ -111,7 +111,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         split.addSplitViewItem(NSSplitViewItem(viewController: content))
         split.splitView.autosaveName = "LemmaSplit3"
         window?.contentViewController = split
-        split.preserve = { [weak self] change in self?.keepingPlace(change) ?? change() }
+        if ProcessInfo.processInfo.environment["LEMMA_PLAIN_TOGGLE"] == nil {
+            split.preserve = { [weak self] change in self?.keepingPlace(change) ?? change() }
+        }
 
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(pageChanged), name: .PDFViewPageChanged, object: reader)
@@ -495,6 +497,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             } else {
                 a.contents = new
                 a.modificationDate = Date()
+                refreshNative(a)
                 setOpen(a, true)
                 registerUndo(action: "Add Note") { $0.remove([(a, page)], action: "Add Note") }
             }
@@ -513,8 +516,19 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     private func setSource(_ text: String, of a: PDFAnnotation, previous: String) {
         a.contents = text.isEmpty ? nil : text
         a.modificationDate = Date()
+        refreshNative(a)
         registerUndo(action: "Edit Note") { $0.setSource(previous, of: a, previous: text) }
         notesChanged()
+    }
+
+    /// PDFKit draws its note icon for a highlight with text only when it (re)loads the
+    /// annotation, so re-add it after its text appears or goes away.
+    private func refreshNative(_ a: PDFAnnotation) {
+        guard let page = a.page, a.type != "Text" else { return }
+        let wasSelected = reader.selectedComment === a
+        page.removeAnnotation(a)
+        page.addAnnotation(a)
+        if wasSelected { reader.select(a) }
     }
 
     private func setColor(_ color: NoteColor, of a: PDFAnnotation, undoable: Bool = true) {
@@ -709,17 +723,17 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             }
             return
         }
-        // The fit scale is proportional to the width available to the page.
-        let pad: CGFloat = 2 * 10 + 16
-        let oldAvail = max(reader.bounds.width - pad, 1)
+        // The fit scale is proportional to the reader's width (measured: no fixed margin term).
+        let oldAvail = max(reader.bounds.width, 1)
         let newAvail = max(oldAvail + (opening ? -lastSidebarWidth : lastSidebarWidth), 1)
         let target = scroll.magnification * newAvail / oldAvail
         reader.autoScales = false
+        // The split view animates the panel itself; the zoom runs alongside in its own group
+        // (nesting the two makes AppKit drop or undo the panel's animation).
+        change()
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.28
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0.1, 0.25, 1)
-            ctx.allowsImplicitAnimation = true
-            change()
             scroll.animator().magnification = target
         }, completionHandler: { [weak self] in
             guard let self else { return }
@@ -936,6 +950,14 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         if (obj.object as? NSSearchField) === searchItem?.searchField {
             DispatchQueue.main.async { [weak self] in self?.collapseSearch() }
         }
+    }
+
+    /// Esc with the page focused ends a search too.
+    @objc override func cancelOperation(_ sender: Any?) {
+        guard searchItem != nil || !lastQuery.isEmpty else { return }
+        searchItem?.searchField.stringValue = ""
+        runSearch("", step: 1)
+        collapseSearch()
     }
 
     @objc func searchAction(_ sender: NSSearchField) { runSearch(sender.stringValue, step: 1) }

@@ -75,14 +75,14 @@ final class ReaderView: PDFView {
         return (page, convert(p, to: page))
     }
 
-    /// The note mark beside a commented passage (in the margin), or a sticky note's icon.
+    /// PDFKit's note icon beside a commented passage (as in Preview), or a sticky note's icon.
     func commentIcon(at pp: CGPoint, on page: PDFPage) -> PDFAnnotation? {
         guard !notesHidden else { return nil }
         for a in page.annotations.reversed() where Comments.hasCard(a) {
             if a.type == "Text" {
                 if a.bounds.insetBy(dx: -3, dy: -3).contains(pp) { return a }
-            } else if let badge = cards.badgeRect(for: a, page: page) {
-                if badge.insetBy(dx: -4 / max(scaleFactor, 0.1), dy: -4 / max(scaleFactor, 0.1)).contains(pp) { return a }
+            } else if let icon = cards.iconRect(for: a) {
+                if icon.insetBy(dx: -4, dy: -4).contains(pp) { return a }
             }
         }
         return nil
@@ -233,7 +233,10 @@ final class ReaderView: PDFView {
     }
 
     override func cancelOperation(_ sender: Any?) {
-        if isPlacingNote { isPlacingNote = false } else { select(nil) }
+        if isPlacingNote { isPlacingNote = false; return }
+        if selectedComment != nil { select(nil); return }
+        // Nothing of ours to cancel: let the window controller end a search.
+        nextResponder?.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: sender)
     }
 }
 

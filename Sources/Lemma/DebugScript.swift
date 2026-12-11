@@ -165,7 +165,7 @@ enum SelfTest {
         steps.append((0.3, {
             guard let wc = wc(), let first = comments().first, let page = first.page else { return }
             // Click the note's bubble.
-            let r = wc.reader.cards.badgeRect(for: first, page: page) ?? .zero
+            let r = wc.reader.cards.iconRect(for: first) ?? .zero
             let p = CGPoint(x: r.midX, y: r.midY)
             let icon = wc.reader.commentIcon(at: p, on: page)
             print("bubble hit at top line end: \(icon === first)")
@@ -290,18 +290,62 @@ enum SelfTest {
             snap("07-reedit")
             wc()?.commitEditing()
         }))
-        // Sidebar toggle: on a real screen the shell captures a burst of frames.
-        steps.append((0.6, {
+        // Real clicks (mouse down, with the mouse up already queued, as a person clicks).
+        func click(_ wc: DocumentWindowController, _ p: CGPoint, on page: PDFPage) {
+            guard let w = wc.window else { return }
+            let c = wc.reader.convert(wc.reader.convert(p, from: page), to: nil)
+            func ev(_ t: NSEvent.EventType) -> NSEvent {
+                NSEvent.mouseEvent(with: t, location: c, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                   windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            }
+            NSApp.postEvent(ev(.leftMouseUp), atStart: false)
+            wc.reader.mouseDown(with: ev(.leftMouseDown))
+        }
+        steps.append((0.4, {
+            guard let wc = wc(), let hl = comments().first(where: { $0.type == "Highlight" }), let page = hl.page,
+                  let mark = wc.reader.cards.iconRect(for: hl) else { print("click test: no highlight"); return }
+            wc.closeAll(nil)
+            click(wc, CGPoint(x: mark.midX, y: mark.midY), on: page)
+            print("click note icon -> open \(wc.isOpen(hl))")
+            let line = Comments.lineRects(of: hl)[0]
+            click(wc, CGPoint(x: line.midX, y: line.midY), on: page)
+            print("click passage -> open \(wc.isOpen(hl)); text selected: \"\(wc.reader.currentSelection?.string ?? "")\"")
+            click(wc, CGPoint(x: line.midX, y: line.midY), on: page)
+            print("click passage again -> open \(wc.isOpen(hl))")
+            if let st = comments().first(where: { $0.type == "Text" }), let sp = st.page {
+                let before = sp.annotations.count
+                click(wc, CGPoint(x: st.bounds.midX, y: st.bounds.midY), on: sp)
+                print("click sticky icon -> open \(wc.isOpen(st)); annotations added by PDFKit: \(sp.annotations.count - before)")
+            }
+        }))
+        steps.append((0.6, { snap("07b-clicked") }))
+        steps.append((0.2, { wc()?.showThumbnails(nil) }))
+        steps.append((0.8, { snap("07c-thumbnails") }))
+        // Sidebar toggles: sample the zoom at 60 Hz while the panel slides, closing and opening.
+        func sampleToggle(_ label: String, then next: (() -> Void)? = nil) {
             guard let wc = wc() else { return }
-            let sv = wc.reader.documentView?.enclosingScrollView
-            print("magnification allowed: \(sv?.allowsMagnification as Any), magnification \(sv?.magnification as Any), scale \(wc.reader.scaleFactor)")
-            if real { print("burst sidebar"); usleep(150_000) }
+            var samples: [String] = []
+            let t0 = CACurrentMediaTime()
+            let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { _ in
+                samples.append(String(format: "%.0f:%.3f/%.0f%@", (CACurrentMediaTime() - t0) * 1000, wc.reader.scaleFactor,
+                                      wc.reader.bounds.width, wc.split.splitViewItems[0].isCollapsed ? "c" : ""))
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                print("\(label) +1.2s: collapsed=\(wc.split.splitViewItems[0].isCollapsed) width=\(wc.reader.bounds.width) navigator hidden=\(wc.navigator.view.isHidden) frame=\(wc.navigator.view.frame)")
+            }
+            print("\(label): before collapsed=\(wc.split.splitViewItems[0].isCollapsed) width=\(wc.reader.bounds.width)")
             wc.split.toggleSidebar(nil)
-        }))
-        steps.append((2.5, {
-            guard let wc = wc() else { return }
-            print("after toggle: scale \(wc.reader.scaleFactor) auto \(wc.reader.autoScales) collapsed \(wc.split.splitViewItems[0].isCollapsed)")
-        }))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                timer.invalidate()
+                print("\(label) samples (ms:scale/sidebar):", samples.joined(separator: " "))
+                print("\(label) final: scale \(wc.reader.scaleFactor) auto \(wc.reader.autoScales)")
+                if let next { DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: next) }
+            }
+        }
+        // Chained, so the second toggle never starts during the first (timers can bunch on a real screen).
+        steps.append((0.6, { sampleToggle("close") { sampleToggle("open") } }))
+        steps.append((4.0, { snap("07d-reopened") }))
         steps.append((1.0, {
             snap("08-final")
             func check(_ doc: PDFDocument, _ label: String) {

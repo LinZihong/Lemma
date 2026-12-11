@@ -39,15 +39,20 @@ enum NoteColor: String, CaseIterable {
         }
     }
 
-    /// The highlight on the page.
+    /// The highlight on the page: an opaque pastel (the tint laid over white paper), as
+    /// Preview stores its highlight colours. PDF keeps no alpha in a highlight's colour, so
+    /// an opaque colour looks the same live, after reopening and in other readers; PDFKit
+    /// also draws the note icon in this colour.
     var highlight: NSColor {
+        let (r, g, b, a): (CGFloat, CGFloat, CGFloat, CGFloat)
         switch self {
-        case .yellow: return NSColor(srgbRed: 1.0, green: 0.86, blue: 0.30, alpha: 0.45)
-        case .green: return NSColor(srgbRed: 0.55, green: 0.84, blue: 0.45, alpha: 0.40)
-        case .blue: return NSColor(srgbRed: 0.45, green: 0.68, blue: 1.0, alpha: 0.38)
-        case .pink: return NSColor(srgbRed: 1.0, green: 0.55, blue: 0.68, alpha: 0.38)
-        case .purple: return NSColor(srgbRed: 0.74, green: 0.58, blue: 1.0, alpha: 0.38)
+        case .yellow: (r, g, b, a) = (1.0, 0.86, 0.30, 0.45)
+        case .green: (r, g, b, a) = (0.55, 0.84, 0.45, 0.40)
+        case .blue: (r, g, b, a) = (0.45, 0.68, 1.0, 0.38)
+        case .pink: (r, g, b, a) = (1.0, 0.55, 0.68, 0.38)
+        case .purple: (r, g, b, a) = (0.74, 0.58, 1.0, 0.38)
         }
+        return NSColor(srgbRed: 1 - a * (1 - r), green: 1 - a * (1 - g), blue: 1 - a * (1 - b), alpha: 1)
     }
 
     /// The card: the same hue, very light, so a card visibly belongs to its highlight.
@@ -63,6 +68,8 @@ enum NoteColor: String, CaseIterable {
     /// The closest of Lemma's colours to an annotation colour from another app.
     static func nearest(to color: NSColor?) -> NoteColor {
         guard let c = color?.usingColorSpace(.sRGB) else { return .yellow }
+        // Black, grey or white (a note with no real colour) reads as the default yellow.
+        if c.saturationComponent < 0.12 { return .yellow }
         var best = NoteColor.yellow, dist = CGFloat.infinity
         for n in allCases {
             for ref in [n.accent, n.highlight] {
