@@ -31,6 +31,14 @@ enum RefTest {
         (66, 131, "Proposition 5.9.", 0, 0, 0), (67, 21, "Theorem l.SA.", 0, 0, nil), (68, 15, "(3.5)", 0, 0, nil),
     ]
 
+    /// Arbarello-Cornalba-Griffiths-Harris: "(1.1) Lemma.", "Lemma (1.1)", one counter with displays, "of Chapter IV".
+    static let acgh: [(Int, Int, String, Int, Int, Int?)] = [
+        (101, 82, "Lemma (1.1)", 0, 0, 79), (102, 257, "Lemma (1.3)", 0, 0, 82), (103, 279, "Exercise A-3", 0, 0, 381),
+        (104, 245, "(4.5)", 0, 0, 206), (105, 191, "(2.5)", 0, 0, 189), (106, 136, "Theorem (5.3)", 0, 0, 112),
+        (107, 79, "(1.1) Lemma", 0, 0, 0), (108, 207, "(5.1) Theorem", 0, 0, 0), (109, 206, "( 4.4) Proposition", 0, 0, 0),
+        (110, 244, "Corollary\n(4.5)", 0, 0, 206), (111, 284, "Exercise C-1", 0, 0, 213),
+    ]
+
     static func run(_ path: String) -> Never {
         guard let doc = PDFDocument(url: URL(fileURLWithPath: path)) else { print("cannot open"); exit(1) }
         let t0 = Date()
@@ -74,9 +82,27 @@ enum RefTest {
             }
             try? rows.joined(separator: "\n").write(toFile: out, atomically: true, encoding: .utf8)
         }
-        guard path.lowercased().contains("hartshorne") else { exit(0) }
+        // LEMMA_REF_REFUSED=<file>: every token that does not jump, with the reason.
+        if let out = ProcessInfo.processInfo.environment["LEMMA_REF_REFUSED"] {
+            var rows = ["page\ttoken\treason\tcontext"]
+            func clean(_ s: String) -> String { s.components(separatedBy: CharacterSet(charactersIn: "\n\r\u{2028}\u{2029}")).joined(separator: " ⏎ ").replacingOccurrences(of: "\t", with: " ") }
+            for p in 0..<doc.pageCount {
+                guard let text = doc.page(at: p)?.string else { continue }
+                let s = text as NSString
+                for t in index.tokens(pageIndex: p, text: text) {
+                    guard case .refused(let why) = t.resolution else { continue }
+                    let ctx = s.substring(with: NSRange(location: max(0, t.range.location - 50),
+                                                        length: min(s.length, t.range.location + t.range.length + 30) - max(0, t.range.location - 50)))
+                    rows.append("\(p + 1)\t\(clean(t.text))\t\(why)\t\(clean(ctx))")
+                }
+            }
+            try? rows.joined(separator: "\n").write(toFile: out, atomically: true, encoding: .utf8)
+        }
+        let lower = path.lowercased()
+        let cases = lower.contains("hartshorne") ? hartshorne : lower.contains("geometry of algebraic curves") ? acgh : []
+        guard !cases.isEmpty else { exit(0) }
         var fails = 0
-        for (id, page, needle, occ, atom, expected) in hartshorne {
+        for (id, page, needle, occ, atom, expected) in cases {
             guard let pg = doc.page(at: page - 1), let text = pg.string else { continue }
             let s = text as NSString
             var at = NSRange(location: NSNotFound, length: 0), from = 0
@@ -87,7 +113,7 @@ enum RefTest {
             }
             guard at.location != NSNotFound else { print("SKIP \(id): needle not found"); fails += 1; continue }
             let toks = index.tokens(pageIndex: page - 1, text: text)
-                .filter { $0.range.location >= at.location && $0.range.location < at.location + at.length }
+                .filter { NSIntersectionRange($0.range, at).length > 0 }
                 .sorted { $0.range.location < $1.range.location }
             // A target wins over a refusal for the same spot (a kind word inside brackets, say).
             var got: Int?? = .some(nil)

@@ -166,7 +166,7 @@ final class ReaderView: PDFView {
         let anchor = rects.dropFirst().reduce(rects.first ?? .zero) { $0.union($1) }
         let idx = t.pageIndex + 1
         let pageName = target.label.map { $0 != "\(idx)" ? "p. \($0)" : "p. \(idx)" } ?? "p. \(idx)"
-        let what = t.kind == "Paragraph" || t.kind == "Equation" ? "" : t.kind + " "
+        let what = ["Paragraph", "Equation", "Display"].contains(t.kind) ? "" : t.kind + " "
         linkPreview.hover(key: key, anchor: anchor, on: page, destination: destination(of: t, on: target),
                           caption: "\(what)\(t.key.number)  ·  \(pageName)  ·  ⌘-click to go, ⌘[ to come back", in: self)
         return true
