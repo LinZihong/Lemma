@@ -359,6 +359,8 @@ enum SelfTest {
             return icon.convert(CGPoint(x: icon.bounds.midX, y: icon.bounds.midY), to: nil)
         }
         var history: [Bool] = []
+        var extraUnder: PDFAnnotation?
+        _ = extraUnder
         steps.append((0.4, {
             guard let wc = wc(), let hl = comments().first(where: { $0.type == "Highlight" }), let page = hl.page else { return }
             wc.closeAll(nil)
@@ -431,6 +433,33 @@ enum SelfTest {
                 post(wc, at: c, count: 1)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                     print("click icon while editing: editor closed \(wc.debugEditing == nil), card open \(wc.isOpen(hl)), editor covered icon \(ed?.contains(c) ?? false)")
+                }
+            }
+        }))
+        steps.append((1.2, {}))
+        // An icon hidden under another note's open card: the click belongs to the card.
+        steps.append((0.3, {
+            guard let wc = wc(), let hl = comments().first(where: { $0.type == "Highlight" }), let page = hl.page else { return }
+            wc.closeAll(nil)
+            wc.setOpen(hl, true)
+            let card = wc.reader.cards.cardRect(for: hl, page: page)
+            // A word whose icon would sit inside the card.
+            let probe = CGRect(x: card.minX + 20, y: card.midY - 20, width: card.width - 60, height: 14)
+            guard let sel = page.selection(for: probe), let h = Comments.makeHighlight(for: sel, on: page, color: .pink) else {
+                print("hidden icon: no word under card"); return
+            }
+            h.contents = "Under the card"
+            page.addAnnotation(h)
+            extraUnder = h
+            guard let icon = wc.reader.cards.iconRect(for: h), card.contains(CGPoint(x: icon.midX, y: icon.midY)) else {
+                print("hidden icon: its icon is not under the card"); return
+            }
+            let c = wc.reader.convert(wc.reader.convert(CGPoint(x: icon.midX, y: icon.midY), from: page), to: nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                post(wc, at: c, count: 1)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    print("click on a card over another note's icon: hidden note opened \(wc.isOpen(h)), card still open \(wc.isOpen(hl)), card selected \(wc.reader.selectedComment === hl)")
+                    h.page?.removeAnnotation(h)
                 }
             }
         }))

@@ -164,6 +164,8 @@ final class ReaderView: PDFView {
         ownsClick = true
         let wasEditing = cards.editing === a
         noteDelegate?.readerWillHandleClick(self)
+        // Finishing the edit may have taken an empty note away.
+        guard a.page != nil else { select(nil); return }
         select(a)
         if wasEditing {
             if noteDelegate?.reader(self, isOpen: a) == false { noteDelegate?.reader(self, toggle: a) }
@@ -183,12 +185,14 @@ final class ReaderView: PDFView {
         linkPreview.close()
         // Resolve the target before anything (finishing an edit re-adds the note and its icon view).
         let hit = locate(event.locationInWindow)
-        if !isPlacingNote, !notesHidden {
+        // An open card on top wins over an icon hidden under it.
+        let onCard = hit.map { cards.card(at: $0.1, on: $0.0) != nil } ?? false
+        if !isPlacingNote, !notesHidden, !onCard {
             if let icon = noteIconView(at: event.locationInWindow), let a = comment(forIcon: icon) {
                 window?.makeFirstResponder(self)
                 clickIcon(of: a); return
             }
-            if let (page, pp) = hit, cards.card(at: pp, on: page) == nil, let a = commentIcon(at: pp, on: page) {
+            if let (page, pp) = hit, let a = commentIcon(at: pp, on: page) {
                 window?.makeFirstResponder(self)
                 clickIcon(of: a); return
             }

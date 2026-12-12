@@ -20,6 +20,9 @@ final class CommentCards {
     var placement: (PDFAnnotation, PDFPage) -> (topLeft: CGPoint, width: CGFloat) = { a, _ in
         (CGPoint(x: a.bounds.maxX + 8, y: a.bounds.maxY), Settings.maxWidth)
     }
+    /// Notes the reader just opened: their cards grow out of the icon (once; not when they
+    /// merely scroll back into view or open with the document).
+    var justOpened = Set<ObjectIdentifier>()
     /// The selected comment (ring and passage outline).
     weak var selected: PDFAnnotation?
     /// The comment being edited (its card gives way to the editor).
@@ -169,10 +172,11 @@ final class CommentCards {
                     v.update(frame: rect, map: map, card: r, tail: tail, layout: layout(for: a, page: page),
                              color: Comments.color(a), author: CommentCards.author(of: a), selected: a === selected)
                     // It grows out of its icon (or the passage), and folds back into it.
-                    if fresh { v.appear(from: (tail?.tip ?? CGPoint(x: r.minX, y: r.maxY)).applying(map)) }
+                    if fresh && justOpened.contains(id) { v.appear(from: (tail?.tip ?? CGPoint(x: r.minX, y: r.maxY)).applying(map)) }
                 }
             }
         }
+        justOpened.removeAll()
         for (id, v) in cards where !seen.contains(id) {
             cards[id] = nil
             let a = v.annotation

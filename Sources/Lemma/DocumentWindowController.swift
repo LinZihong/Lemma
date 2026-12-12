@@ -321,6 +321,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     func reader(_ view: ReaderView, toggle comment: PDFAnnotation) {
         let open = !isOpen(comment)
         if ReaderView.traceClicks { Swift.print(String(format: "%.3f toggle -> %@", CACurrentMediaTime(), open ? "open" : "closed")) }
+        if open { reader.cards.justOpened.insert(ObjectIdentifier(comment)) }
         setOpen(comment, open)
         if open, let page = comment.page { scrollToShow(reader.cards.cardRect(for: comment, page: page), on: page) }
     }
