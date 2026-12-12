@@ -59,7 +59,7 @@ enum RefTest {
         // LEMMA_REF_DUMP=<file>: every reference that would jump, with context, for review.
         if let out = ProcessInfo.processInfo.environment["LEMMA_REF_DUMP"] {
             var rows = ["page\ttoken\tcontext\ttarget_page\ttarget_kind\ttarget_line"]
-            func clean(_ s: String) -> String { s.replacingOccurrences(of: "\n", with: " ⏎ ").replacingOccurrences(of: "\t", with: " ") }
+            func clean(_ s: String) -> String { s.components(separatedBy: CharacterSet(charactersIn: "\n\r\u{2028}\u{2029}")).joined(separator: " ⏎ ").replacingOccurrences(of: "\t", with: " ") }
             for p in 0..<doc.pageCount {
                 guard let text = doc.page(at: p)?.string else { continue }
                 let s = text as NSString

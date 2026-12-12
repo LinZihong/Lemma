@@ -42,6 +42,12 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
     let bareNS: RefNS
     let targets: [RefKey: [RefTarget]]
     let labelRanges: [Int: [NSRange]]
+    /// Equation labels that are targets, per page: "(5.1)" there is the label itself, not a reference.
+    let equationRanges: [Int: [NSRange]]
+    /// Definitions, remarks and theorems are counted apart: a kind word must match its target's family.
+    let kindChecked: Bool
+    /// Bare numbers that are both a located equation and a statement in a one-counter document.
+    let ambiguousBare: Set<String>
     private let chapterIDs: Set<String>
 
     var statementCount: Int { targets.values.reduce(0) { $0 + $1.filter { $0.key.ns == .statement }.count } }
@@ -61,6 +67,10 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
     private static let paragraph = re(#"(?m)^[ \t]*(\d{1,2}\.\d{1,2})\.[ \t]+[A-Z]"#)
     private static let equationStart = re(#"(?m)^[ \t]*\((\d{1,3}(?:\.\d{1,3}){1,2}[a-z]?)\)[ \t]"#)
     private static let equationEnd = re(#"(?m)[ \t]\((\d{1,3}(?:\.\d{1,3}){1,2}[a-z]?)\)[ \t]*$"#)
+    /// An equation number at the start or end of a line, from the text alone (alone on its line counts too).
+    private static let equationLabelText = re(#"(?m)^[ \t]*\((\d{1,3}(?:\.\d{1,3}){1,2}[a-z]?)\)(?=[ \t]|$)|[ \t]\((\d{1,3}(?:\.\d{1,3}){1,2}[a-z]?)\)[ \t]*$"#)
+    /// The line before ends mid-sentence ("…described earlier in⏎Exercise 3.0.8. Hint:").
+    private static let runOn = re(#"(?i)(?:^|[\s(])(?:in|of|by|see|from|to|with|using|earlier|cf\.?)\s*$"#)
 
     private static let roman = "I I I|III|Ill|II|Il|11|IV|V|I|1|l"
     private static let romanMap = ["I": "I", "1": "I", "l": "I", "II": "II", "Il": "II", "11": "II",
@@ -93,6 +103,16 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
         guard let a = Int(parts.first?.prefix { $0.isNumber } ?? "") else { return nil }
         let b = parts.count > 1 ? Int(parts[1].prefix { $0.isNumber }) ?? 0 : 0
         return (a, b)
+    }
+
+    /// Kinds that share a counter in documents that count some kinds apart.
+    static func family(_ kind: String) -> String {
+        let k = kind.lowercased()
+        if k == "paragraph" { return "any" }
+        for f in ["example", "remark", "definition", "exercise", "problem", "notation", "construction", "caution", "question"] where k.hasPrefix(f) {
+            return f == "problem" ? "exercise" : f
+        }
+        return "theorem"   // theorem, proposition, lemma, corollary, conjecture, claim, fact; thm. prop. cor. lem.
     }
 
     // MARK: Building
@@ -160,8 +180,15 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
                         ok = lineNo - 1 == firstNonEmpty || prev.range(of: #"[.:)∎□]\s*$"#, options: .regularExpression) != nil
                     }
                 }
-                guard ok else { continue }
                 let kind = s.substring(with: m.range(at: 1))
+                if ok, ["exercise", "problem"].contains(kind.lowercased()) {
+                    // "…by⏎Exercise 1.2.6. It follows…" mentions an exercise; it does not state one.
+                    let lineStart = s.lineRange(for: NSRange(location: m.range(at: 1).location, length: 0)).location
+                    let lineNo = s.substring(to: lineStart).components(separatedBy: "\n").count - 1
+                    if let prev = pageLines[..<lineNo].last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }),
+                       matches(Self.runOn, prev) { ok = false }
+                }
+                guard ok else { continue }
                 let range = NSRange(location: m.range(at: 1).location, length: afterStart - m.range(at: 1).location)
                 events.append((p, m.range.location, .label(kind, Self.normalize(s.substring(with: numRange)), strong, range)))
             }
@@ -218,14 +245,38 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
         let labelled = Set(cands.filter { $0.kind != "Paragraph" }.map { "\($0.scope ?? "-")|\($0.num)|\($0.ns)" })
         cands.removeAll { $0.kind == "Paragraph" && labelled.contains("\($0.scope ?? "-")|\($0.num)|\(RefNS.statement)") }
         // Within a section, numbers only go up: one going back is a mention or a restatement.
-        var lastSeen: [String: (Int, Int)] = [:]
+        // A label dropped here that still goes up among its own kind family means families are
+        // counted apart (Definition 1.1, Remark 1.1, Theorem 1.1 in one paper).
+        var lastSeen: [String: (Int, Int)] = [:], familySeen: [String: (Int, Int)] = [:]
+        var drops = 0, familyMonotoneDrops = 0
         cands = cands.filter { c in
             guard let v = Self.twoLevel(c.num) else { return false }
             let key = "\(c.scope ?? "-")|\(c.ns)|\(v.0)"
-            if let l = lastSeen[key], v < l { return false }
+            let fkey = key + "|" + Self.family(c.kind)
+            let fprev = familySeen[fkey]
+            if fprev.map({ $0 < v }) ?? true { familySeen[fkey] = v }
+            if let l = lastSeen[key], v < l {
+                drops += 1
+                if c.kind != "Paragraph", fprev.map({ $0 < v }) ?? true { familyMonotoneDrops += 1 }
+                return false
+            }
             if let l = lastSeen[key], !(l < v) { return true }
             lastSeen[key] = v
             return true
+        }
+        let separateKinds = familyMonotoneDrops >= 3 && familyMonotoneDrops * 2 >= drops
+        // Sections only go up too: "13.4" among the 23.x labels is a misread 23.4 (OCR).
+        // Only a few such labels, though: many means numbers restart where no chapter was found.
+        var maxSection: [String: Int] = [:]
+        var outOfOrder = Set<Int>()
+        for (i, c) in cands.enumerated() {
+            guard c.ns == .statement, c.num.split(separator: ".").count == 2, let v = Self.twoLevel(c.num) else { continue }
+            let key = c.scope ?? "-", m = maxSection[key] ?? 0
+            if v.0 < m { outOfOrder.insert(i); continue }
+            if m == 0 || v.0 <= m + 3 { maxSection[key] = max(m, v.0) }
+        }
+        if outOfOrder.count * 20 <= cands.filter({ $0.ns == .statement }).count {
+            cands = cands.enumerated().filter { !outOfOrder.contains($0.offset) }.map(\.element)
         }
 
         // Equation numbers at the margin, standing apart from the text.
@@ -251,10 +302,37 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
         let chaptersPerNumber = Dictionary(grouping: statements, by: \.num).mapValues { Set($0.map { $0.scope ?? "-" }).count }
         let reused = chaptersPerNumber.values.filter { $0 >= 2 }.count
         let chapterRelative = !noChapters && chaptersPerNumber.count > 0 && Double(reused) / Double(chaptersPerNumber.count) >= 0.05
-        let bareNS: RefNS = equations.count >= 10 ? .equation : .statement
+        // Are equations numbered apart from statements (amsart, CLS: Theorem 3.2.6 and (3.2.6) differ)?
+        // Then a bare "(3.2.6)" is an equation, and when that equation was not located, no jump.
+        // Otherwise (Hartshorne, Bott-Tu: one counter) bare numbers mean statements, as before.
+        func key(_ c: Cand) -> String { "\(chapterRelative ? (c.scope ?? "-") : "-")|\(c.num)" }
+        let statementKeys = Set(statements.map(key))
+        let equationKeys = Set(equations.map(key))
+        let collisions = equationKeys.filter { statementKeys.contains($0) }.count
+        // The same from the text alone, should the geometry find nothing: labels that go up in
+        // reading order (references at a line edge do not), whose numbers are also statements'.
+        var textLabels: [(num: String, v: [Int])] = []
+        for p in bodyPages {
+            let s = texts[p] as NSString
+            for m in Self.equationLabelText.matches(in: texts[p], range: NSRange(location: 0, length: s.length)) {
+                let num = s.substring(with: m.range(at: 1).location != NSNotFound ? m.range(at: 1) : m.range(at: 2))
+                textLabels.append((num, num.split(separator: ".").map { Int($0.prefix { $0.isNumber }) ?? 0 }))
+            }
+        }
+        let rising = zip(textLabels, textLabels.dropFirst()).filter { $0.v.lexicographicallyPrecedes($1.v) }.count
+        let textNums = Set(textLabels.map(\.num)), statementNums = Set(statements.map(\.num))
+        let textCollisions = textNums.filter { statementNums.contains($0) }.count
+        let textSeparate = textNums.count >= 5 && Double(rising) >= 0.8 * Double(textLabels.count - 1)
+            && textCollisions >= 3 && textCollisions * 2 >= textNums.count
+        let separate = (collisions >= 3 && collisions * 4 >= equationKeys.count) || textSeparate
+        let bareNS: RefNS = separate ? .equation : .statement
+        // One counter, yet a number labels both an equation and a statement: a bare reference is ambiguous.
+        let ambiguousBare = separate ? [] : Set(equations.filter { statementKeys.contains(key($0)) }.map(\.num))
 
         var targets: [RefKey: [RefTarget]] = [:]
         var labelRanges: [Int: [NSRange]] = [:]
+        var equationRanges: [Int: [NSRange]] = [:]
+        if bareNS == .equation { for e in equations { equationRanges[e.page, default: []].append(e.range) } }
         for c in cands + (bareNS == .equation ? equations : []) {
             let key = RefKey(scope: chapterRelative ? c.scope : nil, ns: c.ns, number: c.num)
             targets[key, default: []].append(RefTarget(key: key, kind: c.kind, pageIndex: c.page, labelRange: c.range))
@@ -266,6 +344,9 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
         self.bareNS = bareNS
         self.targets = targets
         self.labelRanges = labelRanges
+        self.equationRanges = equationRanges
+        self.kindChecked = separateKinds
+        self.ambiguousBare = ambiguousBare
         self.chapterIDs = Set(chapters.map(\.id))
     }
 
@@ -280,6 +361,7 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
         let unparsed: Bool
         let keyword: Bool
         let selfDefinition: Bool
+        let kind: String?   // the kind word, for references that have one
     }
 
     /// Whether `pos` lies inside a citation bracket opened on this line or the one before.
@@ -301,6 +383,7 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
         let s = text as NSString
         let whole = NSRange(location: 0, length: s.length)
         var parsed: [Parsed] = []
+        let equationLabels = equationRanges[p] ?? []
         for g in Self.group.matches(in: text, range: whole) {
             let bodyRange = g.range(at: 1)
             let body = s.substring(with: bodyRange)
@@ -324,9 +407,10 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
                 if let r = group("rom") ?? group("romd") { chapter = Self.romanMap[r] ?? r; exercise = false }
                 if group("ex") != nil { exercise = true }
                 guard let num = group("num") else { continue }
-                parsed.append(Parsed(range: NSRange(location: bodyRange.location + a.range.location, length: a.range.length),
-                                     chapter: chapter, exercise: exercise, number: Self.normalize(num),
-                                     external: external, unparsed: !rest.isEmpty, keyword: false, selfDefinition: false))
+                let r = NSRange(location: bodyRange.location + a.range.location, length: a.range.length)
+                parsed.append(Parsed(range: r, chapter: chapter, exercise: exercise, number: Self.normalize(num),
+                                     external: external, unparsed: !rest.isEmpty, keyword: false,
+                                     selfDefinition: equationLabels.contains { NSIntersectionRange($0, r).length > 0 }, kind: nil))
             }
         }
         let labels = labelRanges[p] ?? []
@@ -346,7 +430,7 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
             for (k, r) in ranges.enumerated() {
                 let num = k == 0 ? s.substring(with: m.range(at: 2)) : s.substring(with: r)
                 parsed.append(Parsed(range: r, chapter: nil, exercise: exercise, number: Self.normalize(num),
-                                     external: cited, unparsed: false, keyword: true, selfDefinition: isSelf))
+                                     external: cited, unparsed: false, keyword: true, selfDefinition: isSelf, kind: kind))
             }
         }
         return parsed.map { t in
@@ -369,7 +453,13 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
             scope = nil
         }
         let ns: RefNS = t.exercise ? .exercise : (t.keyword ? .statement : bareNS)
+        if !t.keyword, !t.exercise, ambiguousBare.contains(t.number) { return .refused("equation or statement") }
         let found = targets[RefKey(scope: scope, ns: ns, number: t.number)] ?? []
+        if found.count == 1, let kind = t.kind {
+            // "Example 3.1.5" that is a theorem, "Remark 1.1" that is a definition: not what was meant.
+            let want = Self.family(kind), have = Self.family(found[0].kind)
+            if have != "any", want != have, want == "example" || kindChecked { return .refused("kind mismatch") }
+        }
         if found.count == 1 { return .target(found[0]) }
         if found.count > 1 { return .refused("ambiguous") }
         // The one allowed correction: the author left off an "A" (results quoted from algebra).
@@ -402,15 +492,20 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
         let texts = (0..<doc.pageCount).map { doc.page(at: $0)?.string ?? "" }
         return RefIndex(texts: texts) { p, range in
             // At the margin, well apart from the text beside it.
-            guard let page = doc.page(at: p), let label = page.selection(for: range)?.bounds(for: page),
-                  let text = page.string as NSString? else { return false }
+            // Measured from the parentheses to the nearest ink, not to the space beside them: from the
+            // bare number to that space is about the width of ")" whatever the layout.
+            guard let page = doc.page(at: p), let text = page.string as NSString?,
+                  let label = page.selection(for: NSRange(location: range.location - 1, length: range.length + 2))?.bounds(for: page)
+            else { return false }
             let lineRange = text.lineRange(for: range)
             let before = NSRange(location: lineRange.location, length: range.location - 1 - lineRange.location)
             let afterStart = range.location + range.length + 1
             let after = NSRange(location: afterStart, length: max(0, lineRange.location + lineRange.length - afterStart))
             func extent(_ r: NSRange) -> CGRect? {
-                guard r.length > 0, !text.substring(with: r).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      let sel = page.selection(for: r) else { return nil }
+                var a = r.location, e = r.location + r.length
+                while a < e, let u = UnicodeScalar(text.character(at: a)), CharacterSet.whitespacesAndNewlines.contains(u) { a += 1 }
+                while e > a, let u = UnicodeScalar(text.character(at: e - 1)), CharacterSet.whitespacesAndNewlines.contains(u) { e -= 1 }
+                guard a < e, let sel = page.selection(for: NSRange(location: a, length: e - a)) else { return nil }
                 return sel.bounds(for: page)
             }
             if let b = extent(before) { return label.minX - b.maxX >= 12 }
