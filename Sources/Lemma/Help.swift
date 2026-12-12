@@ -6,7 +6,7 @@ struct HelpView: View {
         ("Note on selected text", "⌃⌘N"),
         ("Note anywhere", "⌃⌘N with nothing selected, then click"),
         ("Finish writing · discard the edit", "⌘↩, Esc or click the page  ·  ⌘."),
-        ("Open or close a note", "Click its icon or its passage; Esc folds it"),
+        ("Open or close a note", "Click its icon or its passage; click the page or press Esc to fold it"),
         ("Open · close all notes", "⌥⇧⌘→  ·  ⌥⇧⌘←"),
         ("Edit a note", "Double-click its card, or select it and press ↩"),
         ("Next / previous note", "⌃⌘↓  /  ⌃⌘↑"),

@@ -94,8 +94,7 @@ final class CommentCards {
     /// top-right corner of the highlight, as in Preview. It scales with the page (about 13 pt).
     func iconRect(for a: PDFAnnotation) -> CGRect? {
         guard a.type != "Text", Comments.markupTypes.contains(a.type ?? "") else { return nil }
-        let b = a.bounds
-        return CGRect(x: b.maxX + 1, y: b.maxY + 1, width: 15, height: 15)
+        return Comments.passageIcon(a)
     }
 
     /// The topmost open card under a page point.
@@ -140,13 +139,10 @@ final class CommentCards {
                         continue
                     }
                     guard Comments.hasCard(a) else { continue }
-                    // PDFKit draws a sticky note's icon from a small bitmap (jagged, and black when the
-                    // note has no colour). On screen Lemma draws it crisply on top; the file is untouched.
+                    // A sticky note shows PDFKit's own note icon (PDFKit itself draws a jagged bitmap,
+                    // black when the note has no colour); the file is untouched.
                     if a.type == "Text" {
-                        // The icon covers PDFKit's entirely.
-                        let b = Comments.stickyIcon(a)
-                        let tail = b.width * StickyIconView.tailRatio
-                        let f = CGRect(x: b.minX, y: b.minY - tail, width: b.width, height: b.height + tail).applying(map).integral
+                        let f = Comments.stickyIcon(a).applying(map)
                         if f.intersects(visible) {
                             let id = ObjectIdentifier(a); seenIcons.insert(id)
                             let v = stickyIcons[id] ?? { let v = StickyIconView(); host.addSubview(v); stickyIcons[id] = v; return v }()
@@ -219,34 +215,35 @@ final class CommentCards {
     }
 }
 
-/// A sticky note's icon, drawn crisply at any zoom in the style of PDFKit's own note icon
-/// for highlights: a rounded speech bubble with two lines.
+/// A sticky note's icon: exactly PDFKit's note icon beside a highlight with a note (the one
+/// Preview shows), drawn the way PDFKit draws it: the `text.bubble.fill` symbol in palette
+/// rendering, dark rules on the note's colour, scaled into a 16 pt square.
 final class StickyIconView: NSView {
-    /// No tail: the same square glyph PDFKit (and Preview) shows beside a highlighted passage.
-    static let tailRatio: CGFloat = 0
-    var color: NoteColor = .yellow { didSet { if color != oldValue { needsDisplay = true } } }
+    var color: NoteColor = .yellow { didSet { if color != oldValue { image.image = StickyIconView.icon(color) } } }
+    private let image = NSImageView()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        image.imageScaling = .scaleProportionallyUpOrDown
+        image.image = StickyIconView.icon(color)
+        image.autoresizingMask = [.width, .height]
+        image.frame = bounds
+        addSubview(image)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private static var icons: [NoteColor: NSImage] = [:]
+    static func icon(_ c: NoteColor) -> NSImage {
+        if let i = icons[c] { return i }
+        let config = NSImage.SymbolConfiguration(pointSize: 48, weight: .regular)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [NSColor(genericGamma22White: 0, alpha: 1), c.highlight]))
+        let i = NSImage(systemSymbolName: "text.bubble.fill", accessibilityDescription: "Note")?.withSymbolConfiguration(config) ?? NSImage()
+        icons[c] = i
+        return i
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override var isOpaque: Bool { false }
-
-    override func draw(_ dirtyRect: NSRect) {
-        // As PDFKit's note icon on a highlight: a pale square in the note's highlight colour,
-        // softly rounded, with two short dark rules.
-        let r = bounds
-        let u = r.width / 16
-        let body = NSBezierPath(roundedRect: r, xRadius: 3.6 * u, yRadius: 3.6 * u)
-        color.highlight.setFill()
-        body.fill()
-        (color.accent.shadow(withLevel: 0.1) ?? color.accent).withAlphaComponent(0.35).setStroke()
-        body.lineWidth = max(0.5, 0.5 * u)
-        body.stroke()
-        NSColor(white: 0.12, alpha: 0.82).setFill()
-        let lineH = max(1, 1.5 * u)
-        for (i, w) in [CGFloat(7.5), 4.5].enumerated() {
-            let y = r.midY + (i == 0 ? 1.4 * u : -2.6 * u)
-            NSBezierPath(roundedRect: CGRect(x: r.minX + 4.6 * u, y: y, width: w * u, height: lineH),
-                         xRadius: lineH / 2, yRadius: lineH / 2).fill()
-        }
-    }
 }
 
 /// One open comment's typeset card, drawn crisply at the current zoom.

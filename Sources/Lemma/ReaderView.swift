@@ -13,6 +13,9 @@ protocol ReaderViewDelegate: AnyObject {
     /// A click landed on the page; finish any comment being written.
     func readerWillHandleClick(_ view: ReaderView)
     func readerWillFollowLink(_ view: ReaderView)
+    /// A plain click on the paper (no note, card, link or text selection): open notes fold,
+    /// except `keeping`, the note just finished by this click.
+    func readerClickedPaper(_ view: ReaderView, keeping: PDFAnnotation?)
     func readerContextMenu(_ view: ReaderView, for comment: PDFAnnotation?, at point: CGPoint, on page: PDFPage?) -> [NSMenuItem]
 }
 
@@ -81,7 +84,7 @@ final class ReaderView: PDFView {
         guard !notesHidden else { return nil }
         for a in page.annotations.reversed() where Comments.hasCard(a) {
             if a.type == "Text" {
-                if a.bounds.insetBy(dx: -3, dy: -3).contains(pp) { return a }
+                if Comments.stickyIcon(a).insetBy(dx: -2, dy: -2).contains(pp) { return a }
             } else if let icon = cards.iconRect(for: a) {
                 if icon.insetBy(dx: -4, dy: -4).contains(pp) { return a }
             }
@@ -309,6 +312,7 @@ final class ReaderView: PDFView {
                 clickIcon(of: a); return
             }
         }
+        let finishing = cards.editing
         noteDelegate?.readerWillHandleClick(self)
         window?.makeFirstResponder(self)
 
@@ -317,7 +321,11 @@ final class ReaderView: PDFView {
             if let (page, pp) = hit { noteDelegate?.reader(self, placeCommentAt: pp, on: page) }
             return
         }
-        guard let (page, pp) = hit, !notesHidden else { select(nil); super.mouseDown(with: event); return }
+        guard let (page, pp) = hit, !notesHidden else {
+            select(nil); super.mouseDown(with: event)
+            if !notesHidden { clickedPaper(keeping: finishing) }
+            return
+        }
 
         // An open card: select, drag to move, double-click to edit.
         if let a = cards.card(at: pp, on: page) {
@@ -356,6 +364,16 @@ final class ReaderView: PDFView {
         }
         select(nil)
         super.mouseDown(with: event)
+        clickedPaper(keeping: finishing)
+    }
+
+    /// After PDFKit has had the click (it returns once the button is up): a plain click, one that
+    /// selected nothing, folds the open notes.
+    private func clickedPaper(keeping: PDFAnnotation?) {
+        let selected = (currentSelection?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if ReaderView.traceClicks { Swift.print("clicked paper; selection \"\(selected.prefix(20))\"") }
+        guard selected.isEmpty else { return }
+        noteDelegate?.readerClickedPaper(self, keeping: keeping?.page != nil ? keeping : nil)
     }
 
     private func trackCardDrag(of a: PDFAnnotation, on page: PDFPage, from start: CGPoint) {

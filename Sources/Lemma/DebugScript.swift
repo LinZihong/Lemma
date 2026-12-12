@@ -338,7 +338,8 @@ enum SelfTest {
             print("click passage again -> open \(wc.isOpen(hl))")
             if let st = comments().first(where: { $0.type == "Text" }), let sp = st.page {
                 let before = sp.annotations.count
-                click(wc, CGPoint(x: st.bounds.midX, y: st.bounds.midY), on: sp)
+                let icon = Comments.stickyIcon(st)
+                click(wc, CGPoint(x: icon.midX, y: icon.midY), on: sp)
                 print("click sticky icon -> open \(wc.isOpen(st)); annotations added by PDFKit: \(sp.annotations.count - before)")
             }
         }))
@@ -407,18 +408,40 @@ enum SelfTest {
             guard let wc = wc(), let hl = comments().first(where: { $0.type == "Highlight" }) else { return }
             print("triple click on icon: open \(history[0]) -> \(wc.isOpen(hl)), editor \(wc.debugEditing != nil)")
         }))
-        // Hovering over the icon (hit-testing) and then clicking blank paper toggles nothing.
+        // Hovering over the icon (hit-testing) and then clicking blank paper folds the note (and toggles nothing else).
         steps.append((0.3, {
             guard let wc = wc(), let w = wc.window, let hl = comments().first(where: { $0.type == "Highlight" }),
                   let c = iconCenter(wc), let page = hl.page else { return }
             _ = w.contentView?.hitTest(w.contentView!.convert(c, from: nil))
+            if !wc.isOpen(hl) { wc.setOpen(hl, true) }
             history = [wc.isOpen(hl)]
-            let blank = wc.reader.convert(wc.reader.convert(CGPoint(x: page.bounds(for: .cropBox).maxX - 20, y: 30), from: page), to: nil)
+            // A point in a margin that the window really delivers to the page, with no text or note there.
+            let box = page.bounds(for: .cropBox)
+            let mid = wc.reader.convert(CGPoint(x: wc.reader.bounds.midX, y: wc.reader.clearRect.midY), to: page)
+            var blank: CGPoint?
+            search: for x in [box.maxX - 14, box.minX + 14, box.maxX - 30, box.minX + 30] {
+                for dy in stride(from: CGFloat(0), through: 200, by: 20) {
+                    for y in [mid.y + dy, mid.y - dy] {
+                        let pp = CGPoint(x: x, y: y)
+                        let wp = wc.reader.convert(wc.reader.convert(pp, from: page), to: nil)
+                        guard let hit = w.contentView?.hitTest(w.contentView!.convert(wp, from: nil)),
+                              hit === wc.reader || hit.isDescendant(of: wc.reader),
+                              wc.reader.page(for: wc.reader.convert(wp, from: nil), nearest: false) === page,
+                              page.selectionForWord(at: pp).map({ ($0.string ?? "").trimmingCharacters(in: .whitespaces).isEmpty }) ?? true,
+                              page.annotations.allSatisfy({ !$0.bounds.insetBy(dx: -6, dy: -6).contains(pp) }),
+                              wc.reader.cards.card(at: pp, on: page) == nil,
+                              wc.reader.commentIcon(at: pp, on: page) == nil else { continue }
+                        blank = wp; break search
+                    }
+                }
+            }
+            print("blank point on paper found:", blank != nil)
+            guard let blank else { return }
             post(wc, at: blank, count: 1)
         }))
         steps.append((0.4, {
             guard let wc = wc(), let hl = comments().first(where: { $0.type == "Highlight" }) else { return }
-            print("hover icon then click blank paper leaves note alone: \(wc.isOpen(hl) == history[0])")
+            print("hover icon then click blank paper folds the note: \(history[0] && !wc.isOpen(hl))")
             if !wc.isOpen(hl) { wc.setOpen(hl, true) }
             let r = wc.reader.cards.cardRect(for: hl, page: hl.page!)
             let t = wc.reader.cards.tail(for: hl, card: r)

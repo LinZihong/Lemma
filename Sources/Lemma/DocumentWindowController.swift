@@ -723,6 +723,17 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     func readerWillHandleClick(_ view: ReaderView) { commitEditing() }
 
+    /// Clicking the paper folds the notes opened by clicking (as a popup closes), but not the one
+    /// just written, so its typeset card can be read. Notes open by default (Settings) stay open.
+    func readerClickedPaper(_ view: ReaderView, keeping: PDFAnnotation?) {
+        guard !Settings.commentsOpen else { return }
+        let open = Comments.all(in: reader.document).map(\.0).filter { isOpen($0) && $0 !== keeping }
+        guard !open.isEmpty else { return }
+        for a in open { openSet.remove(ObjectIdentifier(a)); closedSet.insert(ObjectIdentifier(a)) }
+        reader.cards.placementsChanged()
+        reader.cards.sync()
+    }
+
     /// Back is about references: it appears once you have followed a link in the paper.
     func readerWillFollowLink(_ view: ReaderView) { trail.departing() }
 

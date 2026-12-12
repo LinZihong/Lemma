@@ -108,29 +108,43 @@ enum Comments {
         return h
     }
 
-    /// A sticky note's box on screen: its icon (drawn 1.5 pt larger all round) then matches
-    /// PDFKit's note icon on a highlight. PDFKit always writes a note's box as 24 pt from its
-    /// top-left, so the file is the same either way.
-    static let stickySize: CGFloat = 10
+    /// A sticky note is kept in memory as a point, its box's top-left (PDFKit then draws
+    /// nothing for it: its own sticky icon is a jagged bitmap, black when the note has no
+    /// colour). PDFKit always writes a note's box as 24 pt from that corner, so the file holds
+    /// a standard sticky note, the same as before.
+    static let stickySize: CGFloat = 0
+    /// On screen a sticky shows PDFKit's own note icon (the one beside a highlight with a
+    /// note, as in Preview): 16 pt, centred in the 24 pt box other readers draw.
+    static let iconSize: CGFloat = 16
+    static let iconInset: CGFloat = 4
 
     /// A sticky note's icon as drawn on screen (page space).
-    static func stickyIcon(_ a: PDFAnnotation) -> CGRect { a.bounds.insetBy(dx: -1.5, dy: -1.5) }
+    static func stickyIcon(_ a: PDFAnnotation) -> CGRect {
+        let b = a.bounds
+        return CGRect(x: b.minX + iconInset, y: b.maxY - iconInset - iconSize, width: iconSize, height: iconSize)
+    }
 
-    /// Sticky notes are shown at `stickySize`, keeping their top-left corner.
+    /// PDFKit's note icon beside a marked passage with a note: 16 pt, 2 pt off the top-right corner.
+    static func passageIcon(_ a: PDFAnnotation) -> CGRect {
+        let b = a.bounds
+        return CGRect(x: b.maxX + 2, y: b.maxY + 2, width: iconSize, height: iconSize)
+    }
+
+    /// Sticky notes are kept as their top-left corner (see `stickySize`).
     static func fitStickies(in doc: PDFDocument) {
         for i in 0..<doc.pageCount {
             guard let page = doc.page(at: i) else { continue }
-            for a in page.annotations where a.type == "Text" && abs(a.bounds.width - stickySize) > 0.5 {
+            for a in page.annotations where a.type == "Text" && (a.bounds.width > 0.01 || a.bounds.height > 0.01) {
                 let b = a.bounds
-                a.bounds = CGRect(x: b.minX, y: b.maxY - stickySize, width: stickySize, height: stickySize)
+                a.bounds = CGRect(x: b.minX, y: b.maxY, width: stickySize, height: stickySize)
             }
         }
     }
 
-    /// A sticky note at a point (its icon's top-left).
+    /// A sticky note whose icon's top-left is at a point.
     static func makeSticky(at p: CGPoint, color: NoteColor) -> PDFAnnotation {
-        let s = stickySize
-        let t = PDFAnnotation(bounds: CGRect(x: p.x, y: p.y - s, width: s, height: s), forType: .text, withProperties: nil)
+        let t = PDFAnnotation(bounds: CGRect(x: p.x - iconInset, y: p.y + iconInset, width: stickySize, height: stickySize),
+                              forType: .text, withProperties: nil)
         t.iconType = .comment
         t.color = color.accent
         stamp(t)
