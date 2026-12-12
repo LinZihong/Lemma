@@ -109,7 +109,7 @@ final class CommentCards {
     /// (or, failing that, its passage).
     func tail(for a: PDFAnnotation, card: CGRect) -> CardTail? {
         var anchors: [CGRect] = []
-        if a.type == "Text" { anchors = [a.bounds] } else {
+        if a.type == "Text" { anchors = [Comments.stickyIcon(a)] } else {
             if let i = iconRect(for: a) { anchors.append(i) }
             anchors += Comments.lineRects(of: a)
         }
@@ -143,8 +143,8 @@ final class CommentCards {
                     // PDFKit draws a sticky note's icon from a small bitmap (jagged, and black when the
                     // note has no colour). On screen Lemma draws it crisply on top; the file is untouched.
                     if a.type == "Text" {
-                        // The bubble covers PDFKit's icon entirely; its tail hangs below.
-                        let b = a.bounds.insetBy(dx: -1.5, dy: -1.5)
+                        // The icon covers PDFKit's entirely.
+                        let b = Comments.stickyIcon(a)
                         let tail = b.width * StickyIconView.tailRatio
                         let f = CGRect(x: b.minX, y: b.minY - tail, width: b.width, height: b.height + tail).applying(map).integral
                         if f.intersects(visible) {
@@ -222,35 +222,28 @@ final class CommentCards {
 /// A sticky note's icon, drawn crisply at any zoom in the style of PDFKit's own note icon
 /// for highlights: a rounded speech bubble with two lines.
 final class StickyIconView: NSView {
-    /// The tail's height, as a fraction of the bubble's width.
-    static let tailRatio: CGFloat = 0.17
+    /// No tail: the same square glyph PDFKit (and Preview) shows beside a highlighted passage.
+    static let tailRatio: CGFloat = 0
     var color: NoteColor = .yellow { didSet { if color != oldValue { needsDisplay = true } } }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override var isOpaque: Bool { false }
 
     override func draw(_ dirtyRect: NSRect) {
+        // As PDFKit's note icon on a highlight: a pale square in the note's highlight colour,
+        // softly rounded, with two short dark rules.
         let r = bounds
-        let u = r.width / 20
-        let tailH = r.width * StickyIconView.tailRatio
-        let body = CGRect(x: r.minX, y: r.minY + tailH, width: r.width, height: r.height - tailH)
-        let bubble = NSBezierPath(roundedRect: body, xRadius: 4.5 * u, yRadius: 4.5 * u)
-        let tail = NSBezierPath()
-        tail.move(to: CGPoint(x: body.minX + 4 * u, y: body.minY + 1))
-        tail.line(to: CGPoint(x: body.minX + 3.5 * u, y: r.minY + 0.5))
-        tail.line(to: CGPoint(x: body.minX + 9 * u, y: body.minY + 1))
-        tail.close()
-        bubble.append(tail)
-        let fill = color.accent.blended(withFraction: 0.25, of: .white) ?? color.accent
-        fill.setFill()
-        bubble.fill()
-        (color.accent.shadow(withLevel: 0.25) ?? color.accent).withAlphaComponent(0.55).setStroke()
-        bubble.lineWidth = max(0.5, 0.6 * u)
-        bubble.stroke()
-        NSColor.white.withAlphaComponent(0.92).setFill()
-        let lineH = max(1, 1.6 * u)
-        for (i, w) in [CGFloat(10), 7].enumerated() {
-            let y = body.midY + (i == 0 ? 1.6 * u : -2.4 * u)
-            NSBezierPath(roundedRect: CGRect(x: body.minX + 4.5 * u, y: y, width: w * u, height: lineH),
+        let u = r.width / 16
+        let body = NSBezierPath(roundedRect: r, xRadius: 3.6 * u, yRadius: 3.6 * u)
+        color.highlight.setFill()
+        body.fill()
+        (color.accent.shadow(withLevel: 0.1) ?? color.accent).withAlphaComponent(0.35).setStroke()
+        body.lineWidth = max(0.5, 0.5 * u)
+        body.stroke()
+        NSColor(white: 0.12, alpha: 0.82).setFill()
+        let lineH = max(1, 1.5 * u)
+        for (i, w) in [CGFloat(7.5), 4.5].enumerated() {
+            let y = r.midY + (i == 0 ? 1.4 * u : -2.6 * u)
+            NSBezierPath(roundedRect: CGRect(x: r.minX + 4.6 * u, y: y, width: w * u, height: lineH),
                          xRadius: lineH / 2, yRadius: lineH / 2).fill()
         }
     }

@@ -221,6 +221,8 @@ enum SelfTest {
             a.contents = "Is $k \\ge 105$ optimal? Maynard gets $k=50$ with $\\sum_{i} t_i \\le 1$."
             a.userName = "A. Colleague"
             page.addAnnotation(a)
+            // As if read from the file: shown at Lemma's icon size.
+            if let doc = wc.reader.document { Comments.fitStickies(in: doc) }
             foreign = a
             NotificationCenter.default.post(name: .lemmaNotesChanged, object: nil)
             wc.setOpen(a, true)
@@ -525,6 +527,74 @@ enum SelfTest {
         // Chained, so the second toggle never starts during the first (timers can bunch on a real screen).
         steps.append((0.6, { sampleToggle("close") { sampleToggle("open") } }))
         steps.append((4.0, { snap("07d-reopened") }))
+        // The trail: jumps and long scrolls are remembered; zoom and skimming are not.
+        func trailState(_ wc: DocumentWindowController) -> String {
+            "back \(wc.trail.back.count) fwd \(wc.trail.forward.count) top \(wc.trail.back.last?.label ?? "-")"
+        }
+        func scrollBy(screens: CGFloat, steps n: Int, every dt: TimeInterval, then: @escaping () -> Void) {
+            guard let wc = wc(), let doc = wc.reader.documentView else { return }
+            var k = 0
+            Timer.scheduledTimer(withTimeInterval: dt, repeats: true) { t in
+                k += 1
+                var o = doc.visibleRect.origin
+                let d = wc.reader.bounds.height * screens / CGFloat(n)
+                o.y += doc.isFlipped ? d : -d
+                doc.scroll(o)   // kept within the document, as real scrolling is
+                if k >= n { t.invalidate(); then() }
+            }
+        }
+        steps.append((0.3, {
+            guard let wc = wc(), let p = wc.reader.document?.page(at: 0) else { return }
+            print("trail after the steps above:", trailState(wc))
+            wc.reader.autoScales = false
+            wc.reader.scaleFactor = 4
+            wc.reader.go(to: PDFDestination(page: p, at: CGPoint(x: 0, y: p.bounds(for: .cropBox).maxY)))
+            wc.trail.reset()
+        }))
+        steps.append((4.5, {
+            guard let wc = wc() else { return }
+            print("trail after zoom and reset:", trailState(wc))
+            // Read here (4.5 s), then scroll 3 screens smoothly and stop.
+            scrollBy(screens: 3, steps: 15, every: 0.03) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    print("trail after a long scroll:", trailState(wc))
+                    // Skim on with short pauses (never long enough to read): nothing new.
+                    scrollBy(screens: 0.6, steps: 3, every: 0.7) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                            print("trail after skimming:", trailState(wc))
+                            // Small steps after reading: nothing.
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) {
+                                scrollBy(screens: 0.8, steps: 4, every: 0.05) {
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                                        print("trail after a short scroll:", trailState(wc))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }))
+        steps.append((10.0, {
+            guard let wc = wc(), let p = wc.reader.document?.page(at: 1) else { return }
+            wc.reader.go(to: p)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                print("trail after a jump:", trailState(wc))
+                let before = wc.trail.back.last
+                wc.goBack(nil)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    let h = wc.trail.here()
+                    print("trail after Back:", trailState(wc), "arrived at recorded place:",
+                          h.map { $0.page == before?.page && abs($0.point.y - (before?.point.y ?? 0)) < 2 } ?? false)
+                    wc.goForward(nil)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                        print("trail after Forward:", trailState(wc), "on page", wc.trail.here()?.page ?? -1)
+                        wc.reader.autoScales = true
+                    }
+                }
+            }
+        }))
+        steps.append((4.0, { }))
         steps.append((1.0, {
             snap("08-final")
             func check(_ doc: PDFDocument, _ label: String) {

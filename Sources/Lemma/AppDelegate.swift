@@ -181,6 +181,11 @@ enum MainMenu {
         m.addItem(.separator())
         m.addItem(item("Back", #selector(DocumentWindowController.goBack(_:)), "["))
         m.addItem(item("Forward", #selector(DocumentWindowController.goForward(_:)), "]"))
+        m.addItem(item("Remember This Place", #selector(DocumentWindowController.markPlace(_:)), "d"))
+        let recent = NSMenuItem(title: "Recent Places", action: nil, keyEquivalent: "")
+        recent.submenu = NSMenu(title: "Recent Places")
+        recent.submenu?.delegate = RecentPlacesMenu.shared
+        m.addItem(recent)
         m.addItem(.separator())
         m.addItem(item("Go to Page…", #selector(DocumentWindowController.goToPagePrompt(_:)), "g", [.command, .option]))
         m.addItem(.separator())
@@ -222,5 +227,26 @@ enum MainMenu {
         let m = NSMenu(title: "Help")
         m.addItem(item("Lemma Help", #selector(AppDelegate.showHelp(_:)), "?"))
         return m
+    }
+}
+
+/// Go ▸ Recent Places: the Back list of the front window, newest first.
+final class RecentPlacesMenu: NSObject, NSMenuDelegate {
+    static let shared = RecentPlacesMenu()
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        guard let wc = NSApp.mainWindow?.windowController as? DocumentWindowController, !wc.trail.back.isEmpty else {
+            let none = NSMenuItem(title: "No Places Yet", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            menu.addItem(none)
+            return
+        }
+        for (i, p) in wc.trail.back.enumerated().reversed() {
+            let item = NSMenuItem(title: (p.marked ? "★ " : "") + p.label,
+                                  action: #selector(DocumentWindowController.goToTrailPlace(_:)), keyEquivalent: "")
+            item.tag = i
+            item.target = wc
+            menu.addItem(item)
+        }
     }
 }

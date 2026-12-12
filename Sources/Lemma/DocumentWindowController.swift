@@ -14,6 +14,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                                       ReaderViewDelegate, NSSearchFieldDelegate, NSMenuItemValidation {
     let reader = ReaderView()
     let navigator = NavigatorViewController()
+    /// Back and Forward: where you jumped from, and where you read before a long scroll.
+    let trail = Trail()
     let split = LemmaSplitViewController()
     private var searchItem: NSSearchToolbarItem?
     private weak var historyItem: NSToolbarItemGroup?
@@ -117,9 +119,6 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(pageChanged), name: .PDFViewPageChanged, object: reader)
         nc.addObserver(self, selector: #selector(settingsChanged), name: .lemmaSettingsChanged, object: nil)
-        nc.addObserver(forName: .PDFViewChangedHistory, object: reader, queue: .main) { [weak self] _ in
-            self?.updateHistoryButtons()
-        }
         nc.addObserver(forName: .PDFViewScaleChanged, object: reader, queue: .main) { [weak self] _ in
             guard let self, let a = self.reader.selectedComment, let page = a.page else { return }
             // Zooming keeps a selected note in view.
@@ -134,7 +133,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         openSet = []; closedSet = []
         searchResults = []; lastQuery = ""
         reader.highlightedSelections = nil
+        Comments.fitStickies(in: pdf)
         reader.document = pdf
+        trail.attach(reader)
+        trail.onChange = { [weak self] in self?.updateHistoryButtons() }
+        trail.reset()
         reader.cards.attach()
         reader.cards.reset()
         navigator.attach(reader)
@@ -174,10 +177,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             group.label = "Back/Forward"
             group.isNavigational = true
             group.autovalidates = false
-            for (sub, tip) in zip(group.subitems, ["Back to where you were (⌘[)", "Forward again (⌘])"]) {
-                sub.autovalidates = false
-                sub.toolTip = tip
-            }
+            for sub in group.subitems { sub.autovalidates = false }
             historyItem = group
             DispatchQueue.main.async { [weak self] in self?.updateHistoryButtons() }
             return group
@@ -371,7 +371,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                            author: CommentCards.author(of: a), fontSize: Settings.fontSize)
         }
         // The icon: Lemma's for a sticky note, PDFKit's (as in Preview) for a passage.
-        let icon = a.type == "Text" ? a.bounds : (reader.cards.iconRect(for: a) ?? a.bounds)
+        let icon = a.type == "Text" ? Comments.stickyIcon(a) : (reader.cards.iconRect(for: a) ?? a.bounds)
         let gap: CGFloat = 7          // room for the card's point
         let comfortable = min(width, 210)
         let roomRight = box.maxX - edge - (icon.maxX + gap)
@@ -407,7 +407,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         let others = Comments.onPage(page).filter { $0 !== a && Comments.hasCard($0) }
         let earlier = Comments.onPage(page).prefix { $0 !== a }.filter { Comments.hasCard($0) && isOpen($0) }
         let openCards = earlier.map { reader.cards.cardRect(for: $0, page: page) }
-        let otherIcons = others.map { $0.type == "Text" ? $0.bounds : (reader.cards.iconRect(for: $0) ?? $0.bounds) }
+        let otherIcons = others.map { $0.type == "Text" ? Comments.stickyIcon($0) : (reader.cards.iconRect(for: $0) ?? $0.bounds) }
         let own = (passage ? Comments.lineRects(of: a) : []) + [icon]
         func rect(_ c: (CGPoint, CGFloat)) -> CGRect {
             let sz = size(c.1)
@@ -530,7 +530,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         let w = max(CommentEditor.minWidth, r.width * reader.scaleFactor)
         let h = ed.preferredHeight
         // A card above its note grows upward as you type, so the editor never covers the note.
-        let icon = ed.annotation.type == "Text" ? ed.annotation.bounds : (reader.cards.iconRect(for: ed.annotation) ?? ed.annotation.bounds)
+        let icon = ed.annotation.type == "Text" ? Comments.stickyIcon(ed.annotation) : (reader.cards.iconRect(for: ed.annotation) ?? ed.annotation.bounds)
         let growsUp = r.minY >= icon.maxY
         var f: CGRect
         if growsUp {
@@ -936,8 +936,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     @objc func nextPage(_ sender: Any?) { reader.goToNextPage(sender) }
     @objc func firstPage(_ sender: Any?) { reader.goToFirstPage(sender) }
     @objc func lastPage(_ sender: Any?) { reader.goToLastPage(sender) }
-    @objc func goBack(_ sender: Any?) { reader.goBack(sender) }
-    @objc func goForward(_ sender: Any?) { reader.goForward(sender) }
+    @objc func goBack(_ sender: Any?) { trail.goBack() }
+    @objc func goForward(_ sender: Any?) { trail.goForward() }
+    @objc func markPlace(_ sender: Any?) { trail.markHere() }
+    @objc func goToTrailPlace(_ sender: NSMenuItem) { trail.goBack(to: sender.tag) }
 
     @objc func historyGroup(_ sender: NSToolbarItemGroup) {
         if sender.selectedIndex == 0 { goBack(sender) } else { goForward(sender) }
@@ -945,7 +947,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     private func updateHistoryButtons() {
         guard let group = historyItem, group.subitems.count == 2 else { return }
-        let back = reader.canGoBack, fwd = reader.canGoForward
+        let back = trail.canGoBack, fwd = trail.canGoForward
+        // Say where Back and Forward go, so a remembered place is never a surprise.
+        group.subitems[0].toolTip = trail.back.last.map { "Back to \($0.label) (⌘[)" } ?? "Back (⌘[)"
+        group.subitems[1].toolTip = trail.forward.last.map { "Forward to \($0.label) (⌘])" } ?? "Forward (⌘])"
         if group.subitems[0].isEnabled != back { group.subitems[0].isEnabled = back }
         if group.subitems[1].isEnabled != fwd { group.subitems[1].isEnabled = fwd }
         // The segmented control behind the group follows its items.
@@ -998,8 +1003,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             let nm = a.value(forAnnotationKey: Comments.nameKey) as? String
             let twin = page.annotations.first { t in
                 if let nm, let tnm = t.value(forAnnotationKey: Comments.nameKey) as? String { return tnm == nm }
-                return t.type == a.type && abs(t.bounds.minX - a.bounds.minX) < 0.5 && abs(t.bounds.minY - a.bounds.minY) < 0.5
-                    && abs(t.bounds.width - a.bounds.width) < 0.5 && t.contents == a.contents
+                guard t.type == a.type, t.contents == a.contents, abs(t.bounds.minX - a.bounds.minX) < 0.5 else { return false }
+                // A sticky note is shown smaller than it is written: match its top-left corner.
+                if a.type == "Text" { return abs(t.bounds.maxY - a.bounds.maxY) < 0.5 }
+                return abs(t.bounds.minY - a.bounds.minY) < 0.5 && abs(t.bounds.width - a.bounds.width) < 0.5
             }
             work.append((page, card, twin))
         }
@@ -1219,9 +1226,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         case #selector(findNext(_:)), #selector(findPrevious(_:)):
             return !lastQuery.isEmpty
         case #selector(goBack(_:)):
-            return reader.canGoBack
+            return trail.canGoBack
         case #selector(goForward(_:)):
-            return reader.canGoForward
+            return trail.canGoForward
         case #selector(setDisplayMode(_:)):
             item.state = reader.displayMode.rawValue == item.tag ? .on : .off
             return true
