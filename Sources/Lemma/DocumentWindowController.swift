@@ -316,8 +316,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         reader.cards.sync()
     }
 
+    func reader(_ view: ReaderView, isOpen comment: PDFAnnotation) -> Bool { isOpen(comment) }
+
     func reader(_ view: ReaderView, toggle comment: PDFAnnotation) {
         let open = !isOpen(comment)
+        if ReaderView.traceClicks { Swift.print(String(format: "%.3f toggle -> %@", CACurrentMediaTime(), open ? "open" : "closed")) }
         setOpen(comment, open)
         if open, let page = comment.page { scrollToShow(reader.cards.cardRect(for: comment, page: page), on: page) }
     }
@@ -338,17 +341,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     // MARK: Where cards go
 
-    /// The extent of the text near a height on the page.
-    private func textColumn(near y: CGFloat, on page: PDFPage) -> CGRect? {
-        let box = page.bounds(for: reader.displayBox)
-        let band = CGRect(x: box.minX, y: y - 60, width: box.width, height: 120)
-        guard let b = page.selection(for: band)?.bounds(for: page), b.width > 40 else { return nil }
-        return b
-    }
-
-    /// A card opens in the margin beside its passage (or sticky note) when there is room,
-    /// otherwise just below the passage; open cards never stack on top of each other.
-    /// A card you dragged stays where you put it.
+    /// A card opens right beside its note's icon, reaching toward it, as if it came out of it:
+    /// to the icon's right when there is room, otherwise just above it (over lines already read),
+    /// and only failing that below the passage. It never covers the passage or the icon, and
+    /// open cards never stack on top of each other. A card you dragged stays where you put it.
     private var placed: [ObjectIdentifier: (topLeft: CGPoint, width: CGFloat)] = [:]
 
     func cardPlacement(_ a: PDFAnnotation, on page: PDFPage) -> (topLeft: CGPoint, width: CGFloat) {
@@ -361,30 +357,45 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     private func computePlacement(_ a: PDFAnnotation, on page: PDFPage) -> (topLeft: CGPoint, width: CGFloat) {
         let box = page.bounds(for: reader.displayBox)
         let width = Settings.maxWidth
+        let edge: CGFloat = 6
         // A card you dragged keeps its place, and as much width as fits to the page's edge.
         if let p = Comments.cardTopLeft(a) { return (p, max(100, min(width, box.maxX - p.x - 4))) }
-        let anchor = a.type == "Text" ? a.bounds : (Comments.lineRects(of: a).max(by: { $0.maxY < $1.maxY }) ?? a.bounds)
-        let col = textColumn(near: anchor.maxY, on: page) ?? anchor
+        func size(_ w: CGFloat) -> CGSize {
+            CardStyle.size(for: reader.cards.layout(for: a, page: page, width: w),
+                           author: CommentCards.author(of: a), fontSize: Settings.fontSize)
+        }
+        // The icon: Lemma's for a sticky note, PDFKit's (as in Preview) for a passage.
+        let icon = a.type == "Text" ? a.bounds : (reader.cards.iconRect(for: a) ?? a.bounds)
+        let gap: CGFloat = 7          // room for the card's point
+        let comfortable = min(width, 210)
         var p: CGPoint
-        var w = width
-        let right = box.maxX - col.maxX - 18
-        if a.type == "Text" {
-            // Beside its icon, never over it.
-            let fitsRight = anchor.maxX + 6 + min(width, 160) <= box.maxX - 4
-            w = fitsRight ? min(width, box.maxX - 4 - anchor.maxX - 6) : min(width, anchor.minX - 6 - box.minX - 4)
-            w = max(100, w)
-            let x = fitsRight ? anchor.maxX + 6 : anchor.minX - 6 - w
-            p = CGPoint(x: max(box.minX + 4, x), y: anchor.maxY)
-        } else if right >= 110 {
-            p = CGPoint(x: col.maxX + 10, y: anchor.maxY + 2)
-            w = min(width, right)
+        var w: CGFloat
+        let roomRight = box.maxX - edge - (icon.maxX + gap)
+        let roomLeft = icon.minX - gap - (box.minX + edge)
+        if roomRight >= comfortable {
+            // Beside the icon, to its right, tops level.
+            w = min(width, roomRight)
+            p = CGPoint(x: icon.maxX + gap, y: icon.maxY + 6)
+        } else if a.type == "Text" && roomLeft >= comfortable {
+            w = min(width, roomLeft)
+            p = CGPoint(x: icon.minX - gap - w, y: icon.maxY + 6)
         } else {
-            // Below the whole passage, not just its first line.
-            p = CGPoint(x: max(box.minX + 4, min(anchor.minX, box.maxX - width - 4)), y: a.bounds.minY - 4)
+            // Just above the icon, its point reaching down to it, extending left from it
+            // (the icon sits near the right edge here).
+            w = min(width, box.width - 2 * edge)
+            let sz = size(w)
+            let h = sz.height
+            let x = max(box.minX + edge, min(icon.midX + 24 - sz.width, box.maxX - edge - sz.width))
+            if icon.maxY + gap + h <= box.maxY - edge {
+                p = CGPoint(x: x, y: icon.maxY + gap + h)
+            } else {
+                // No room above (top of the page): below the whole passage.
+                let below = a.type == "Text" ? icon.minY : min(a.bounds.minY, icon.minY)
+                p = CGPoint(x: x, y: below - gap)
+            }
         }
         // Its real height, at this width (typesetting is cached).
-        let h = CardStyle.size(for: reader.cards.layout(for: a, page: page, width: w),
-                               author: CommentCards.author(of: a), fontSize: Settings.fontSize).height
+        let h = size(w).height
         // Step down past open cards earlier on this page until it overlaps none of them.
         let earlier = Comments.onPage(page).prefix { $0 !== a }.filter { Comments.hasCard($0) && isOpen($0) }
         let others = earlier.map { reader.cards.cardRect(for: $0, page: page) }
@@ -397,6 +408,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         }
         // Keep it on the page.
         p.y = min(box.maxY - 2, max(p.y, box.minY + h + 2))
+        p.x = max(box.minX + 2, min(p.x, box.maxX - size(w).width - 2))
         return (p, w)
     }
 

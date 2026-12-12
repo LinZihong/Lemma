@@ -8,7 +8,7 @@ for i in {1..110}; do [[ "$(locked)" == "0" ]] && break; sleep 30; done
 [[ "$(locked)" == "0" ]] || { echo "still locked; gave up"; exit 1; }
 sleep 3
 rm -rf "$OUT"; mkdir -p "$OUT"; cp Samples/sample-paper.pdf "$OUT/paper.pdf"
-pkill -x Lemma; sleep 0.5
+pkill -f "build/Lemma.app/Contents/MacOS/Lemma"; sleep 0.5
 defaults delete app.lemma.reader positions 2>/dev/null
 LEMMA_SELFTEST="$OUT" LEMMA_SELFTEST_REAL=1 LEMMA_SELFTEST_FILE="$OUT/paper.pdf" LEMMA_SELFTEST_QUIT=1 \
   build/Lemma.app/Contents/MacOS/Lemma -ApplePersistenceIgnoreState YES 2>&1 | while IFS= read -r line; do

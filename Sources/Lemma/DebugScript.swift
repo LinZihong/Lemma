@@ -340,26 +340,133 @@ enum SelfTest {
                 print("click sticky icon -> open \(wc.isOpen(st)); annotations added by PDFKit: \(sp.annotations.count - before)")
             }
         }))
-        // A real click on PDFKit's own note icon view goes through the window's hit-testing.
-        var iconState: Bool?
-        steps.append((0.4, {
-            guard let wc = wc(), let w = wc.window, let hl = comments().first(where: { $0.type == "Highlight" }) else { return }
+        // Real clicks on PDFKit's own note icon view, posted to the window (through hit-testing).
+        func iconViews(_ wc: DocumentWindowController) -> [NSView] {
             var icons: [NSView] = []
             func walk(_ v: NSView) { for s in v.subviews { if NSStringFromClass(type(of: s)).contains("CursorManagingImageView") { icons.append(s) }; walk(s) } }
             walk(wc.reader)
-            print("PDFKit note icon views: \(icons.count)")
-            guard let icon = icons.first else { return }
-            iconState = wc.isOpen(hl)
-            let c = icon.convert(CGPoint(x: icon.bounds.midX, y: icon.bounds.midY), to: nil)
+            return icons
+        }
+        func post(_ wc: DocumentWindowController, at c: CGPoint, count: Int) {
+            guard let w = wc.window else { return }
             for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 NSApp.postEvent(NSEvent.mouseEvent(with: t, location: c, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                                   windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
+                                                   windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1)!, atStart: false)
+            }
+        }
+        func iconCenter(_ wc: DocumentWindowController) -> CGPoint? {
+            guard let icon = iconViews(wc).first else { return nil }
+            return icon.convert(CGPoint(x: icon.bounds.midX, y: icon.bounds.midY), to: nil)
+        }
+        var history: [Bool] = []
+        steps.append((0.4, {
+            guard let wc = wc(), let hl = comments().first(where: { $0.type == "Highlight" }), let page = hl.page else { return }
+            wc.closeAll(nil)
+            let icons = iconViews(wc)
+            print("PDFKit note icon views: \(icons.count)")
+            if let icon = icons.first, let est = wc.reader.cards.iconRect(for: hl) {
+                let r = wc.reader.convert(wc.reader.convert(icon.convert(icon.bounds, to: nil), from: nil), to: page)
+                print(String(format: "icon view in page space %.1f,%.1f %.1fx%.1f; estimated %.1f,%.1f %.1fx%.1f",
+                             r.minX, r.minY, r.width, r.height, est.minX, est.minY, est.width, est.height))
+            }
+            history = [wc.isOpen(hl)]
+        }))
+        // Six single clicks, each found afresh (opening may re-add the note and its icon view),
+        // each checked only after the window has handled it.
+        func clickRound(_ i: Int) {
+            guard let wc = wc(), let c = iconCenter(wc) else { print("click \(i): no icon view"); return }
+            post(wc, at: c, count: 1)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                guard let hl = comments().first(where: { $0.type == "Highlight" }) else { return }
+                history.append(wc.isOpen(hl))
+                if i < 5 { clickRound(i + 1) } else {
+                    let alternates = zip(history, history.dropFirst()).allSatisfy { $0 != $1 }
+                    print("six real icon clicks alternate: \(alternates) \(history.map { $0 ? "o" : "c" }.joined())")
+                }
+            }
+        }
+        steps.append((0.3, { clickRound(0) }))
+        steps.append((2.6, { snap("07a-icon-clicked") }))
+        // A fast double and triple click: each click toggles, and no editor opens.
+        steps.append((0.3, {
+            guard let wc = wc(), let hl = comments().first(where: { $0.type == "Highlight" }), let c = iconCenter(wc) else { return }
+            history = [wc.isOpen(hl)]
+            post(wc, at: c, count: 1); post(wc, at: c, count: 2)
+        }))
+        steps.append((0.4, {
+            guard let wc = wc(), let hl = comments().first(where: { $0.type == "Highlight" }), let c = iconCenter(wc) else { return }
+            print("double click on icon: open \(history[0]) -> \(wc.isOpen(hl)), editor \(wc.debugEditing != nil)")
+            history = [wc.isOpen(hl)]
+            post(wc, at: c, count: 1); post(wc, at: c, count: 2); post(wc, at: c, count: 3)
+        }))
+        steps.append((0.4, {
+            guard let wc = wc(), let hl = comments().first(where: { $0.type == "Highlight" }) else { return }
+            print("triple click on icon: open \(history[0]) -> \(wc.isOpen(hl)), editor \(wc.debugEditing != nil)")
+        }))
+        // Hovering over the icon (hit-testing) and then clicking blank paper toggles nothing.
+        steps.append((0.3, {
+            guard let wc = wc(), let w = wc.window, let hl = comments().first(where: { $0.type == "Highlight" }),
+                  let c = iconCenter(wc), let page = hl.page else { return }
+            _ = w.contentView?.hitTest(w.contentView!.convert(c, from: nil))
+            history = [wc.isOpen(hl)]
+            let blank = wc.reader.convert(wc.reader.convert(CGPoint(x: page.bounds(for: .cropBox).maxX - 20, y: 30), from: page), to: nil)
+            post(wc, at: blank, count: 1)
+        }))
+        steps.append((0.4, {
+            guard let wc = wc(), let hl = comments().first(where: { $0.type == "Highlight" }) else { return }
+            print("hover icon then click blank paper leaves note alone: \(wc.isOpen(hl) == history[0])")
+            if !wc.isOpen(hl) { wc.setOpen(hl, true) }
+            let r = wc.reader.cards.cardRect(for: hl, page: hl.page!)
+            let t = wc.reader.cards.tail(for: hl, card: r)
+            print("open card reaches toward its icon: \(t.map { "\($0.edge)" } ?? "no")")
+        }))
+        steps.append((0.4, { snap("07a2-open-card") }))
+        // Clicking the icon of the note being written finishes it and leaves it open.
+        steps.append((0.3, {
+            guard let wc = wc(), let hl = comments().first(where: { $0.type == "Highlight" }) else { return }
+            wc.beginEditing(hl, isNew: false)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                guard let c = iconCenter(wc) else { print("edit then icon: no icon"); return }
+                let ed = wc.debugEditor.map { $0.convert($0.bounds, to: nil) }
+                post(wc, at: c, count: 1)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    print("click icon while editing: editor closed \(wc.debugEditing == nil), card open \(wc.isOpen(hl)), editor covered icon \(ed?.contains(c) ?? false)")
+                }
             }
         }))
-        steps.append((0.6, {
-            guard let wc = wc(), let hl = comments().first(where: { $0.type == "Highlight" }), let before = iconState else { return }
-            print("real click on PDFKit's icon toggles Lemma's card: \(wc.isOpen(hl) != before) (was open \(before))")
-            snap("07a-icon-clicked")
+        steps.append((1.2, {}))
+        // Where a card opens for other passages: several lines, and a word at the line's end.
+        var extra: [PDFAnnotation] = []
+        func tryPassage(_ label: String, _ pick: @escaping (PDFPage) -> PDFSelection?) {
+            steps.append((0.3, {
+                guard let wc = wc(), let page = wc.reader.document?.page(at: 0), let sel = pick(page),
+                      let h = Comments.makeHighlight(for: sel, on: page, color: .blue) else { print("\(label): no selection"); return }
+                h.contents = "A note on this passage, $\\sum_{n \\le x} \\Lambda(n) = x + O(x e^{-c\\sqrt{\\log x}})$, long enough to wrap."
+                page.addAnnotation(h)
+                extra.append(h)
+                wc.closeAll(nil)
+                wc.reader.go(to: h.bounds, on: page)
+                wc.setOpen(h, true)
+                let card = wc.reader.cards.cardRect(for: h, page: page)
+                let icon = wc.reader.cards.iconRect(for: h)!
+                let tail = wc.reader.cards.tail(for: h, card: card)
+                let coversPassage = Comments.lineRects(of: h).contains { $0.insetBy(dx: 1, dy: 1).intersects(card) }
+                let gap = max(card.minX - icon.maxX, icon.minX - card.maxX, card.minY - icon.maxY, icon.minY - card.maxY)
+                print(String(format: "\(label): card %@ icon, gap %.1f, covers passage \(coversPassage), covers icon \(card.intersects(icon)), point toward \(tail.map { "\($0.edge)" } ?? "none")",
+                             card.minX >= icon.maxX ? "right of" : card.minY >= icon.maxY ? "above" : card.maxY <= icon.minY ? "below" : "beside", gap))
+            }))
+            steps.append((0.5, { snap("07a3-\(label)") }))
+        }
+        tryPassage("multiline") { page in
+            guard let sel = page.document?.findString("We revisit the Selberg", withOptions: []).first else { return nil }
+            sel.extend(atEnd: 110)
+            return sel
+        }
+        tryPassage("line-end") { page in page.document?.findString("shows that the", withOptions: []).first }
+        steps.append((0.2, {
+            for h in extra { h.page?.removeAnnotation(h) }
+            wc()?.reader.cards.placementsChanged(); wc()?.reader.cards.sync()
+            if let wc = wc(), let p = wc.reader.document?.page(at: 0) { wc.reader.go(to: p) }
         }))
         steps.append((0.6, { snap("07b-clicked") }))
         steps.append((0.2, { wc()?.showThumbnails(nil) }))
@@ -422,11 +529,11 @@ enum SelfTest {
             }
         }))
 
-        var t = 0.0
-        for (i, (delay, f)) in steps.enumerated() {
-            // On a real screen, leave time for the shell to capture the window between steps.
-            t += real ? max(delay, 1.4) : delay
-            DispatchQueue.main.asyncAfter(deadline: .now() + t) {
+        // Each step runs its delay after the previous one finished (slow steps never bunch the rest).
+        func run(_ i: Int) {
+            guard i < steps.count else { return }
+            let (delay, f) = steps[i]
+            DispatchQueue.main.asyncAfter(deadline: .now() + (real ? max(delay, 1.4) : delay)) {
                 // Each step stands for one user action: close the undo group the previous one opened,
                 // as the event loop does between real events.
                 let u = um()
@@ -434,7 +541,9 @@ enum SelfTest {
                 u?.beginUndoGrouping()
                 f()
                 if let u, u.groupingLevel > 0 { u.endUndoGrouping() }
+                run(i + 1)
             }
         }
+        run(0)
     }
 }

@@ -20,7 +20,7 @@ if ProcessInfo.processInfo.environment["LEMMA_SELFTEST"] != nil,
     _ = set { raw in
         if let raw {
             let e = Unmanaged<NSException>.fromOpaque(raw).takeUnretainedValue()
-            FileHandle.standardError.write("EXCEPTION \(e.name.rawValue): \(e.reason ?? "")\n\(Thread.callStackSymbols.prefix(60).joined(separator: "\n"))\n".data(using: .utf8)!)
+            FileHandle.standardError.write("EXCEPTION \(e.name.rawValue): \(e.reason ?? "") \(e.userInfo ?? [:])\n\(Thread.callStackSymbols.prefix(60).joined(separator: "\n"))\n".data(using: .utf8)!)
         }
         return raw
     }

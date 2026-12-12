@@ -5,6 +5,7 @@ import QuartzCore
 protocol ReaderViewDelegate: AnyObject {
     func reader(_ view: ReaderView, placeCommentAt point: CGPoint, on page: PDFPage)
     func reader(_ view: ReaderView, toggle comment: PDFAnnotation)
+    func reader(_ view: ReaderView, isOpen comment: PDFAnnotation) -> Bool
     func reader(_ view: ReaderView, edit comment: PDFAnnotation)
     func reader(_ view: ReaderView, delete comment: PDFAnnotation)
     func reader(_ view: ReaderView, movedCardOf comment: PDFAnnotation, from oldTopLeft: CGPoint?)
@@ -103,8 +104,6 @@ final class ReaderView: PDFView {
     /// PDFKit shows a highlight's note icon as a small view of its own; a click on it would open
     /// PDFKit's yellow popup. Lemma keeps the icon (it is what Preview shows) but takes the click,
     /// so the icon opens and closes Lemma's card instead.
-    private weak var clickedIcon: NSView?
-
     private static func isNoteIcon(_ v: NSView) -> Bool {
         var view: NSView? = v
         for _ in 0..<3 {
@@ -117,26 +116,32 @@ final class ReaderView: PDFView {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let v = super.hitTest(point)
-        if let v, v !== self, ReaderView.isNoteIcon(v) {
-            clickedIcon = v
-            return self
-        }
+        if let v, v !== self, ReaderView.isNoteIcon(v) { return self }
         return v
     }
 
-    /// The note whose icon this is: the commented annotation nearest to it on its page.
-    private func comment(forIcon icon: NSView) -> (PDFAnnotation, PDFPage)? {
+    /// PDFKit's note icon under a window point, found afresh for each click (never remembered:
+    /// anything can hit-test, and PDFKit replaces the icon view whenever the note is re-added).
+    private func noteIconView(at windowPoint: NSPoint) -> NSView? {
+        guard let sv = superview else { return nil }
+        guard let v = super.hitTest(sv.convert(windowPoint, from: nil)), v !== self, ReaderView.isNoteIcon(v) else { return nil }
+        return v
+    }
+
+    /// The note whose icon this is: the commented annotation whose icon is nearest to it.
+    private func comment(forIcon icon: NSView) -> PDFAnnotation? {
         let r = convert(icon.convert(icon.bounds, to: nil), from: nil)
         guard let page = page(for: CGPoint(x: r.midX, y: r.midY), nearest: true) else { return nil }
         let pr = convert(r, to: page)
         let c = CGPoint(x: pr.midX, y: pr.midY)
-        func distance(_ b: CGRect) -> CGFloat {
+        func distance(_ a: PDFAnnotation) -> CGFloat {
+            let b = cards.iconRect(for: a) ?? a.bounds
             let dx = max(b.minX - c.x, 0, c.x - b.maxX), dy = max(b.minY - c.y, 0, c.y - b.maxY)
             return hypot(dx, dy)
         }
-        let best = page.annotations.filter { Comments.hasCard($0) }.min { distance($0.bounds) < distance($1.bounds) }
-        guard let best, distance(best.bounds) < 40 else { return nil }
-        return (best, page)
+        let best = page.annotations.filter { Comments.hasCard($0) }.min { distance($0) < distance($1) }
+        guard let best, distance(best) < 30 else { return nil }
+        return best
     }
 
     /// Set when Lemma handled a mouse down itself, so the matching up never reaches PDFKit.
@@ -152,25 +157,48 @@ final class ReaderView: PDFView {
         super.mouseDragged(with: event)
     }
 
+    /// A click on a note's icon: every click opens or closes the card, however fast they come
+    /// (double-clicking the card itself edits it). Clicking the icon of the note being written
+    /// finishes it and leaves it open.
+    private func clickIcon(of a: PDFAnnotation) {
+        ownsClick = true
+        let wasEditing = cards.editing === a
+        noteDelegate?.readerWillHandleClick(self)
+        select(a)
+        if wasEditing {
+            if noteDelegate?.reader(self, isOpen: a) == false { noteDelegate?.reader(self, toggle: a) }
+        } else {
+            noteDelegate?.reader(self, toggle: a)
+        }
+    }
+
+    static let traceClicks = ProcessInfo.processInfo.environment["LEMMA_TRACE_CLICKS"] != nil
+
     override func mouseDown(with event: NSEvent) {
+        if ReaderView.traceClicks {
+            let iv = noteIconView(at: event.locationInWindow)
+            Swift.print(String(format: "%.3f ", CACurrentMediaTime()) + "mouseDown count \(event.clickCount) icon view \(iv != nil) note \(iv.flatMap { comment(forIcon: $0) }?.type ?? "-")")
+        }
         ownsClick = false
-        let icon = clickedIcon
-        clickedIcon = nil
         linkPreview.close()
+        // Resolve the target before anything (finishing an edit re-adds the note and its icon view).
+        let hit = locate(event.locationInWindow)
+        if !isPlacingNote, !notesHidden {
+            if let icon = noteIconView(at: event.locationInWindow), let a = comment(forIcon: icon) {
+                window?.makeFirstResponder(self)
+                clickIcon(of: a); return
+            }
+            if let (page, pp) = hit, cards.card(at: pp, on: page) == nil, let a = commentIcon(at: pp, on: page) {
+                window?.makeFirstResponder(self)
+                clickIcon(of: a); return
+            }
+        }
         noteDelegate?.readerWillHandleClick(self)
         window?.makeFirstResponder(self)
-        let hit = locate(event.locationInWindow)
 
         if isPlacingNote {
             isPlacingNote = false
             if let (page, pp) = hit { noteDelegate?.reader(self, placeCommentAt: pp, on: page) }
-            return
-        }
-        // PDFKit's note icon: Lemma's card opens or closes, never PDFKit's popup.
-        if let icon, let (a, _) = comment(forIcon: icon) {
-            ownsClick = true
-            select(a)
-            if event.clickCount >= 2 { noteDelegate?.reader(self, edit: a) } else { noteDelegate?.reader(self, toggle: a) }
             return
         }
         guard let (page, pp) = hit, !notesHidden else { select(nil); super.mouseDown(with: event); return }
@@ -181,13 +209,6 @@ final class ReaderView: PDFView {
             select(a)
             if event.clickCount >= 2 { noteDelegate?.reader(self, edit: a); return }
             trackCardDrag(of: a, on: page, from: pp)
-            return
-        }
-        // A note bubble or sticky note: open or close its card.
-        if let a = commentIcon(at: pp, on: page) {
-            ownsClick = true
-            select(a)
-            if event.clickCount >= 2 { noteDelegate?.reader(self, edit: a) } else { noteDelegate?.reader(self, toggle: a) }
             return
         }
         // A link (even inside a commented passage) is followed, not taken as a click on the note.
@@ -209,9 +230,6 @@ final class ReaderView: PDFView {
             return
         }
         select(nil)
-        if let link = page.annotation(at: pp), link.type == "Link", ReaderView.internalDestination(of: link) != nil {
-            noteDelegate?.readerWillFollowLink(self)
-        }
         super.mouseDown(with: event)
     }
 

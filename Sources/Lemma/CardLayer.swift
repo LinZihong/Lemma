@@ -100,6 +100,17 @@ final class CommentCards {
         }
     }
 
+    /// The point an open card reaches toward its note with, when it sits right beside the icon
+    /// (or, failing that, its passage).
+    func tail(for a: PDFAnnotation, card: CGRect) -> CardTail? {
+        var anchors: [CGRect] = []
+        if a.type == "Text" { anchors = [a.bounds] } else {
+            if let i = iconRect(for: a) { anchors.append(i) }
+            anchors += Comments.lineRects(of: a)
+        }
+        return CardTail.toward(anchors, from: card)
+    }
+
     // MARK: Sync
 
     func sync() {
@@ -141,23 +152,33 @@ final class CommentCards {
                     }
                     guard isOpen(a), a !== editing else { continue }
                     let r = cardRect(for: a, page: page)
-                    let rect = r.applying(map).insetBy(dx: -CardView.room, dy: -CardView.room).integral
+                    let tail = self.tail(for: a, card: r)
+                    let cover = tail.map { r.union(CGRect(origin: $0.tip, size: .zero)) } ?? r
+                    let rect = cover.applying(map).insetBy(dx: -CardView.room, dy: -CardView.room).integral
                     guard rect.intersects(visible) else { continue }
                     let id = ObjectIdentifier(a); seen.insert(id)
+                    var fresh = false
                     let v = cards[id] ?? {
                         let v = CardView(annotation: a)
                         host.addSubview(v)
                         cards[id] = v
-                        Fade.in(v, duration: 0.16, rise: 0)
+                        fresh = true
                         return v
                     }()
                     if v.superview !== host { host.addSubview(v) }
-                    v.update(frame: rect, map: map, card: r, layout: layout(for: a, page: page),
+                    v.update(frame: rect, map: map, card: r, tail: tail, layout: layout(for: a, page: page),
                              color: Comments.color(a), author: CommentCards.author(of: a), selected: a === selected)
+                    // It grows out of its icon (or the passage), and folds back into it.
+                    if fresh { v.appear(from: (tail?.tip ?? CGPoint(x: r.minX, y: r.maxY)).applying(map)) }
                 }
             }
         }
-        for (id, v) in cards where !seen.contains(id) { v.removeFromSuperview(); cards[id] = nil }
+        for (id, v) in cards where !seen.contains(id) {
+            cards[id] = nil
+            let a = v.annotation
+            // Closed (not scrolled away or turned into the editor): it folds back into its icon.
+            if !reader.notesHidden, a.page != nil, a !== editing, !isOpen(a), v.window != nil { v.disappear() } else { v.removeFromSuperview() }
+        }
         for (id, v) in boxes where !seen.contains(id) { v.removeFromSuperview(); boxes[id] = nil }
         for (id, v) in stickyIcons where !seenIcons.contains(id) { v.removeFromSuperview(); stickyIcons[id] = nil }
         syncLink()
@@ -229,6 +250,7 @@ final class CardView: NSView {
     static let room: CGFloat = 6
     private var map: CGAffineTransform = .identity
     private var card: CGRect = .zero
+    private var tail: CardTail?
     private var layout: NoteLayout?
     private var color: NoteColor = .yellow
     private var author: String?
@@ -249,14 +271,68 @@ final class CardView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override var isOpaque: Bool { false }
 
-    func update(frame target: CGRect, map: CGAffineTransform, card: CGRect, layout: NoteLayout, color: NoteColor,
+    func update(frame target: CGRect, map: CGAffineTransform, card: CGRect, tail: CardTail?, layout: NoteLayout, color: NoteColor,
                 author: String?, selected: Bool) {
         let changed = layout !== self.layout || color != self.color || author != self.author || selected != self.selected
-            || card.size != self.card.size || map.a != self.map.a || map.b != self.map.b || map.c != self.map.c || map.d != self.map.d
-        self.map = map; self.card = card; self.layout = layout; self.color = color; self.author = author; self.selected = selected
-        if target != frame { frame = target }
+            || card.size != self.card.size || tail != self.tail
+            || map.a != self.map.a || map.b != self.map.b || map.c != self.map.c || map.d != self.map.d
+        self.map = map; self.card = card; self.tail = tail; self.layout = layout; self.color = color; self.author = author
+        self.selected = selected
+        if target != frame { frame = target; needsDisplay = true }
         layer?.shadowOpacity = selected ? 0.2 : 0.13
         if changed { needsDisplay = true }
+    }
+
+    /// A transform that scales the layer about a point given in the superview's coordinates.
+    private func scale(_ s: CGFloat, about hostPoint: CGPoint) -> CATransform3D {
+        guard let layer else { return CATransform3DIdentity }
+        var q = convert(hostPoint, from: superview)
+        if isFlipped != (layer.isGeometryFlipped) { q.y = bounds.height - q.y }
+        // Relative to the layer's anchor point.
+        let ax = layer.anchorPoint.x * bounds.width, ay = layer.anchorPoint.y * bounds.height
+        let dx = q.x - ax, dy = q.y - ay
+        var t = CATransform3DMakeTranslation(-dx, -dy, 0)
+        t = CATransform3DConcat(t, CATransform3DMakeScale(s, s, 1))
+        return CATransform3DConcat(t, CATransform3DMakeTranslation(dx, dy, 0))
+    }
+
+    /// Opens out of the point where its note is (superview coordinates).
+    func appear(from hostPoint: CGPoint) {
+        guard let layer else { return }
+        layer.removeAllAnimations()
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0; fade.toValue = 1
+        fade.duration = 0.14
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(fade, forKey: "fadeIn")
+        guard !Glide.reduceMotion else { return }
+        let grow = CASpringAnimation(keyPath: "transform")
+        grow.fromValue = scale(0.55, about: hostPoint)
+        grow.toValue = CATransform3DIdentity
+        grow.mass = 1; grow.stiffness = 420; grow.damping = 30; grow.initialVelocity = 0
+        grow.duration = grow.settlingDuration
+        layer.add(grow, forKey: "grow")
+    }
+
+    /// Folds back into its note, then goes away.
+    func disappear() {
+        guard let layer else { removeFromSuperview(); return }
+        let target = tail?.tip.applying(map) ?? CGPoint(x: card.minX, y: card.maxY).applying(map)
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in self?.removeFromSuperview() }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1; fade.toValue = 0
+        let shrink = CABasicAnimation(keyPath: "transform")
+        shrink.fromValue = CATransform3DIdentity
+        shrink.toValue = Glide.reduceMotion ? CATransform3DIdentity : scale(0.6, about: target)
+        let group = CAAnimationGroup()
+        group.animations = [fade, shrink]
+        group.duration = 0.13
+        group.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        group.fillMode = .forwards
+        group.isRemovedOnCompletion = false
+        layer.add(group, forKey: "fold")
+        CATransaction.commit()
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -264,15 +340,27 @@ final class CardView: NSView {
         let toLocal = map.concatenating(Coordinates.hostToLocal(frame: frame, hostFlipped: superview?.isFlipped ?? false))
         ctx.saveGState()
         ctx.concatenate(toLocal)
-        CardStyle.draw(layout: layout, color: color, author: author, in: ctx, rect: card, fontSize: Settings.fontSize)
-        ctx.restoreGState()
+        CardStyle.draw(layout: layout, color: color, author: author, in: ctx, rect: card, fontSize: Settings.fontSize, tail: tail)
         if selected {
-            let r = card.applying(toLocal).insetBy(dx: -2.5, dy: -2.5)
-            ctx.addPath(CGPath(roundedRect: r, cornerWidth: 8, cornerHeight: 8, transform: nil))
+            // The ring follows the card's outline, point and all.
+            let k = max(abs(map.a), abs(map.b), 0.01)
+            let pad = 2.5 / k
+            var ring = tail
+            if let t = ring {
+                switch t.edge {
+                case .left: ring?.tip.x -= pad
+                case .right: ring?.tip.x += pad
+                case .top: ring?.tip.y += pad
+                case .bottom: ring?.tip.y -= pad
+                }
+            }
+            ctx.addPath(CardStyle.outline(card.insetBy(dx: -pad, dy: -pad), tail: ring, radius: CardStyle.radius + pad))
             ctx.setStrokeColor(NSColor.controlAccentColor.withAlphaComponent(0.9).cgColor)
-            ctx.setLineWidth(1.5)
+            ctx.setLineWidth(1.5 / k)
+            ctx.setLineJoin(.round)
             ctx.strokePath()
         }
+        ctx.restoreGState()
     }
 }
 
@@ -286,7 +374,7 @@ final class CommentEditor: NSView, NSTextViewDelegate {
     private let scroll = NSScrollView()
     private var swatches: [NSButton] = []
     private var textHeight: NSLayoutConstraint!
-    private var widthConstraint: NSLayoutConstraint!
+    private let footer = NSStackView()
     private let privateUndo = UndoManager()
 
     var onCommit: ((String) -> Void)?
@@ -366,7 +454,7 @@ final class CommentEditor: NSView, NSTextViewDelegate {
         done.tintProminence = .primary
         done.refusesFirstResponder = true
         done.toolTip = "Finish (⌘↩ or Esc). ⌘. discards this edit."
-        let footer = NSStackView(views: [colors, NSView(), hint, done])
+        footer.setViews([colors, NSView(), hint, done], in: .leading)
         footer.spacing = 8
         footer.alignment = .centerY
         for v in [scroll, footer] as [NSView] {
@@ -374,7 +462,6 @@ final class CommentEditor: NSView, NSTextViewDelegate {
             addSubview(v)
         }
         textHeight = scroll.heightAnchor.constraint(equalToConstant: 40)
-        widthConstraint = widthAnchor.constraint(equalToConstant: CommentEditor.minWidth)
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: topAnchor, constant: 10),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
@@ -383,7 +470,8 @@ final class CommentEditor: NSView, NSTextViewDelegate {
             footer.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 6),
             footer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
             footer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            footer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            // The frame is set from preferredHeight; the chain never fights it mid-resize.
+            footer.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -8),
         ])
         setColor(color)
         highlight()
@@ -394,7 +482,8 @@ final class CommentEditor: NSView, NSTextViewDelegate {
 
     static let mono = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
 
-    var preferredHeight: CGFloat { textHeight.constant + 10 + 6 + 24 + 8 }
+    private lazy var footerHeight: CGFloat = max(24, ceil(footer.fittingSize.height))
+    var preferredHeight: CGFloat { textHeight.constant + 10 + 6 + footerHeight + 8 }
 
     func setColor(_ color: NoteColor) {
         for b in swatches {
