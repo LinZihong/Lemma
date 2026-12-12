@@ -12,7 +12,7 @@ struct HelpView: View {
         ("Next / previous note", "⌃⌘↓  /  ⌃⌘↑"),
         ("Move · delete a note", "Drag it · select it and press ⌫"),
         ("Highlight selection", "⌃⌘H"),
-        ("Preview a reference (Theorem 2.1, (3.4), [12])", "Hover over the link; ⌘[ to come back after clicking"),
+        ("Preview a reference (Theorem 2.1, (3.4), [12])", "Hover over the link; ⌘[ or ‹ to come back after clicking, ⌘] or › to go forward"),
         ("Find in the paper · filter your notes", "⌘F  ·  ⌥⌘F"),
         ("Contents · pages · notes", "⌥⌘2  ·  ⌥⌘3  ·  ⌥⌘4"),
     ]

@@ -23,6 +23,8 @@ final class CommentCards {
     /// Notes the reader just opened: their cards grow out of the icon (once; not when they
     /// merely scroll back into view or open with the document).
     var justOpened = Set<ObjectIdentifier>()
+    /// Cards still folding back into their icons.
+    private var folding = [ObjectIdentifier: CardView]()
     /// The selected comment (ring and passage outline).
     weak var selected: PDFAnnotation?
     /// The comment being edited (its card gives way to the editor).
@@ -162,6 +164,8 @@ final class CommentCards {
                     let id = ObjectIdentifier(a); seen.insert(id)
                     var fresh = false
                     let v = cards[id] ?? {
+                        // Opened again while still folding away: the old one goes at once, so two never overlap.
+                        folding.removeValue(forKey: id)?.removeFromSuperview()
                         let v = CardView(annotation: a)
                         host.addSubview(v)
                         cards[id] = v
@@ -181,16 +185,20 @@ final class CommentCards {
             cards[id] = nil
             let a = v.annotation
             // Closed (not scrolled away or turned into the editor): it folds back into its icon.
-            if !reader.notesHidden, a.page != nil, a !== editing, !isOpen(a), v.window != nil { v.disappear() } else { v.removeFromSuperview() }
+            if !reader.notesHidden, a.page != nil, a !== editing, !isOpen(a), v.window != nil {
+                folding[id] = v
+                v.disappear()
+            } else { v.removeFromSuperview() }
         }
+        folding = folding.filter { $0.value.superview != nil }
         for (id, v) in boxes where !seen.contains(id) { v.removeFromSuperview(); boxes[id] = nil }
         for (id, v) in stickyIcons where !seenIcons.contains(id) { v.removeFromSuperview(); stickyIcons[id] = nil }
         syncLink()
         onSync?()
     }
 
-    /// The selected comment's passage gets an accent outline, and a connector to its
-    /// card when the card has been moved away from it.
+    /// The selected comment's passage gets a connector to its card when the card has been
+    /// moved away from it (no outline: the highlight itself shows the passage).
     private func syncLink() {
         guard let reader, let a = selected, let page = a.page, Comments.markupTypes.contains(a.type ?? ""),
               !reader.notesHidden else {
@@ -283,7 +291,9 @@ final class CardView: NSView {
         self.map = map; self.card = card; self.tail = tail; self.layout = layout; self.color = color; self.author = author
         self.selected = selected
         if target != frame { frame = target; needsDisplay = true }
-        layer?.shadowOpacity = selected ? 0.2 : 0.13
+        // Selected: lifted a touch further off the page, no outline.
+        layer?.shadowOpacity = selected ? 0.24 : 0.13
+        layer?.shadowRadius = selected ? 9 : 6
         if changed { needsDisplay = true }
     }
 
@@ -301,38 +311,45 @@ final class CardView: NSView {
     }
 
     /// Opens out of the point where its note is (superview coordinates).
+    /// The card is opaque almost at once, so its text never sits on top of the page's.
     func appear(from hostPoint: CGPoint) {
         guard let layer else { return }
         layer.removeAllAnimations()
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 0; fade.toValue = 1
-        fade.duration = 0.14
+        fade.duration = Glide.reduceMotion ? 0.14 : 0.05
         fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
         layer.add(fade, forKey: "fadeIn")
         guard !Glide.reduceMotion else { return }
         let grow = CASpringAnimation(keyPath: "transform")
-        grow.fromValue = scale(0.55, about: hostPoint)
+        grow.fromValue = scale(0.3, about: hostPoint)
         grow.toValue = CATransform3DIdentity
-        grow.mass = 1; grow.stiffness = 420; grow.damping = 30; grow.initialVelocity = 0
+        grow.mass = 1; grow.stiffness = 480; grow.damping = 34; grow.initialVelocity = 0
         grow.duration = grow.settlingDuration
         layer.add(grow, forKey: "grow")
     }
 
-    /// Folds back into its note, then goes away.
+    /// Folds back into its note, staying opaque until it is small, then goes away.
     func disappear() {
         guard let layer else { removeFromSuperview(); return }
         let target = tail?.tip.applying(map) ?? CGPoint(x: card.minX, y: card.maxY).applying(map)
         CATransaction.begin()
         CATransaction.setCompletionBlock { [weak self] in self?.removeFromSuperview() }
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 1; fade.toValue = 0
+        // From wherever it is now (it may still be growing).
+        let now = layer.presentation()
+        let from = now?.transform ?? CATransform3DIdentity
+        let alpha = now?.opacity ?? 1
+        layer.removeAllAnimations()
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [alpha, alpha, 0]
+        fade.keyTimes = Glide.reduceMotion ? [0, 0, 1] : [0, 0.55, 1]
         let shrink = CABasicAnimation(keyPath: "transform")
-        shrink.fromValue = CATransform3DIdentity
-        shrink.toValue = Glide.reduceMotion ? CATransform3DIdentity : scale(0.6, about: target)
+        shrink.fromValue = from
+        shrink.toValue = Glide.reduceMotion ? CATransform3DIdentity : scale(0.15, about: target)
+        shrink.timingFunction = CAMediaTimingFunction(controlPoints: 0.5, 0, 0.9, 0.6)
         let group = CAAnimationGroup()
         group.animations = [fade, shrink]
-        group.duration = 0.13
-        group.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        group.duration = Glide.reduceMotion ? 0.12 : 0.16
         group.fillMode = .forwards
         group.isRemovedOnCompletion = false
         layer.add(group, forKey: "fold")
@@ -345,25 +362,6 @@ final class CardView: NSView {
         ctx.saveGState()
         ctx.concatenate(toLocal)
         CardStyle.draw(layout: layout, color: color, author: author, in: ctx, rect: card, fontSize: Settings.fontSize, tail: tail)
-        if selected {
-            // The ring follows the card's outline, point and all.
-            let k = max(abs(map.a), abs(map.b), 0.01)
-            let pad = 2.5 / k
-            var ring = tail
-            if let t = ring {
-                switch t.edge {
-                case .left: ring?.tip.x -= pad
-                case .right: ring?.tip.x += pad
-                case .top: ring?.tip.y += pad
-                case .bottom: ring?.tip.y -= pad
-                }
-            }
-            ctx.addPath(CardStyle.outline(card.insetBy(dx: -pad, dy: -pad), tail: ring, radius: CardStyle.radius + pad))
-            ctx.setStrokeColor(NSColor.controlAccentColor.withAlphaComponent(0.9).cgColor)
-            ctx.setLineWidth(1.5 / k)
-            ctx.setLineJoin(.round)
-            ctx.strokePath()
-        }
         ctx.restoreGState()
     }
 }
@@ -639,7 +637,7 @@ final class ForeignTextView: NSView {
     }
 }
 
-/// The accent outline around a selected comment's passage, and a connector to its card.
+/// A quiet dashed connector from a selected passage to its card, when the card has been moved away.
 final class PassageLinkView: NSView {
     var passage: [CGRect] = []
     var card: CGRect?
@@ -647,19 +645,12 @@ final class PassageLinkView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext, let first = passage.first else { return }
-        let accent = NSColor.controlAccentColor
-        ctx.setStrokeColor(accent.withAlphaComponent(0.7).cgColor)
-        ctx.setLineWidth(1.25)
-        for r in passage {
-            ctx.addPath(CGPath(roundedRect: r.insetBy(dx: -1.5, dy: -1), cornerWidth: 3, cornerHeight: 3, transform: nil))
-        }
-        ctx.strokePath()
         guard let card else { return }
         let union = passage.dropFirst().reduce(first) { $0.union($1) }
         let a = CGPoint(x: min(max(card.midX, union.minX), union.maxX), y: min(max(card.midY, union.minY), union.maxY))
         let b = CGPoint(x: min(max(a.x, card.minX), card.maxX), y: min(max(a.y, card.minY), card.maxY))
         if hypot(a.x - b.x, a.y - b.y) > 28 {
-            ctx.setStrokeColor(accent.withAlphaComponent(0.45).cgColor)
+            ctx.setStrokeColor(NSColor.tertiaryLabelColor.cgColor)
             ctx.setLineWidth(1)
             ctx.setLineDash(phase: 0, lengths: [3, 3])
             ctx.move(to: a); ctx.addLine(to: b)

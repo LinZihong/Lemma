@@ -16,7 +16,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     let navigator = NavigatorViewController()
     let split = LemmaSplitViewController()
     private var searchItem: NSSearchToolbarItem?
-    private weak var historyItem: NSToolbarItem?
+    private weak var historyItem: NSToolbarItemGroup?
     private var searchResults: [PDFSelection] = []
     private var searchIndex = 0
     private var lastQuery = ""
@@ -118,10 +118,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         nc.addObserver(self, selector: #selector(pageChanged), name: .PDFViewPageChanged, object: reader)
         nc.addObserver(self, selector: #selector(settingsChanged), name: .lemmaSettingsChanged, object: nil)
         nc.addObserver(forName: .PDFViewChangedHistory, object: reader, queue: .main) { [weak self] _ in
-            guard let self, let item = self.historyItem else { return }
-            if !self.reader.canGoBack { self.followedLink = false }
-            let show = self.followedLink && self.reader.canGoBack
-            if item.isHidden == show { item.isHidden = !show }
+            self?.updateHistoryButtons()
         }
         nc.addObserver(forName: .PDFViewScaleChanged, object: reader, queue: .main) { [weak self] _ in
             guard let self, let a = self.reader.selectedComment, let page = a.page else { return }
@@ -168,11 +165,22 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         switch id {
         case .history:
-            let item = button(id, "Back", "arrow.uturn.backward", #selector(goBack(_:)), tip: "Back to where you were (⌘[)")
-            item.isNavigational = true
-            item.isHidden = true
-            historyItem = item
-            return item
+            // Back and Forward, as in Safari and Finder: through the places you jumped from
+            // (links, the outline, search, notes), not page by page.
+            let group = NSToolbarItemGroup(itemIdentifier: id,
+                                           images: [symbol("chevron.backward"), symbol("chevron.forward")],
+                                           selectionMode: .momentary, labels: ["Back", "Forward"],
+                                           target: self, action: #selector(historyGroup(_:)))
+            group.label = "Back/Forward"
+            group.isNavigational = true
+            group.autovalidates = false
+            for (sub, tip) in zip(group.subitems, ["Back to where you were (⌘[)", "Forward again (⌘])"]) {
+                sub.autovalidates = false
+                sub.toolTip = tip
+            }
+            historyItem = group
+            DispatchQueue.main.async { [weak self] in self?.updateHistoryButtons() }
+            return group
         case .zoom:
             let group = NSToolbarItemGroup(itemIdentifier: id,
                                            images: [symbol("minus.magnifyingglass"), symbol("plus.magnifyingglass")],
@@ -184,11 +192,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             return button(id, "Highlight", "highlighter", #selector(highlightSelection(_:)),
                           tip: "Highlight the selected text (⌃⌘H)")
         case .comment:
-            let item = button(id, "Note", "plus.bubble", #selector(addComment(_:)),
-                              tip: "Add a note to the selection, or anywhere (⌃⌘N)")
-            item.style = .prominent
-            item.backgroundTintColor = Palette.rubricUI
-            return item
+            return button(id, "Note", "plus.bubble", #selector(addComment(_:)),
+                          tip: "Add a note to the selection, or anywhere (⌃⌘N)")
         case .searchButton:
             // Search starts as a button and becomes a field when you search.
             return button(id, "Search", "magnifyingglass", #selector(focusSearch(_:)), tip: "Search (⌘F)")
@@ -369,42 +374,64 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         let icon = a.type == "Text" ? a.bounds : (reader.cards.iconRect(for: a) ?? a.bounds)
         let gap: CGFloat = 7          // room for the card's point
         let comfortable = min(width, 210)
-        var p: CGPoint
-        var w: CGFloat
         let roomRight = box.maxX - edge - (icon.maxX + gap)
         let roomLeft = icon.minX - gap - (box.minX + edge)
-        if roomRight >= comfortable {
-            // Beside the icon, to its right, tops level.
-            w = min(width, roomRight)
-            p = CGPoint(x: icon.maxX + gap, y: icon.maxY + 6)
-        } else if a.type == "Text" && roomLeft >= comfortable {
-            w = min(width, roomLeft)
-            p = CGPoint(x: icon.minX - gap - w, y: icon.maxY + 6)
-        } else {
-            // Just above the icon, its point reaching down to it, extending left from it
-            // (the icon sits near the right edge here).
-            w = min(width, box.width - 2 * edge)
-            let sz = size(w)
-            let h = sz.height
+        let passage = a.type != "Text"
+        let full = min(width, box.width - 2 * edge)
+        // Where it may go, best first.
+        func above() -> (CGPoint, CGFloat)? {
+            // Just above the icon, its point reaching down to it, extending left from it.
+            let sz = size(full)
+            guard icon.maxY + gap + sz.height <= box.maxY - edge else { return nil }
             let x = max(box.minX + edge, min(icon.midX + 24 - sz.width, box.maxX - edge - sz.width))
-            if icon.maxY + gap + h <= box.maxY - edge {
-                p = CGPoint(x: x, y: icon.maxY + gap + h)
-            } else {
-                // No room above (top of the page): below the whole passage.
-                let below = a.type == "Text" ? icon.minY : min(a.bounds.minY, icon.minY)
-                p = CGPoint(x: x, y: below - gap)
-            }
+            return (CGPoint(x: x, y: icon.maxY + gap + sz.height), full)
         }
+        func right() -> (CGPoint, CGFloat)? {
+            // Beside the icon, to its right, tops level.
+            roomRight >= comfortable ? (CGPoint(x: icon.maxX + gap, y: icon.maxY + 6), min(width, roomRight)) : nil
+        }
+        func left() -> (CGPoint, CGFloat)? {
+            guard !passage, roomLeft >= comfortable else { return nil }
+            let w = min(width, roomLeft)
+            return (CGPoint(x: icon.minX - gap - w, y: icon.maxY + 6), w)
+        }
+        func below() -> (CGPoint, CGFloat) {
+            // Below the whole passage (no room above, at the top of the page).
+            let sz = size(full)
+            let x = max(box.minX + edge, min(icon.midX + 24 - sz.width, box.maxX - edge - sz.width))
+            return (CGPoint(x: x, y: (passage ? min(a.bounds.minY, icon.minY) : icon.minY) - gap), full)
+        }
+        // A note on a passage covers what you have just read, never the rest of the sentence.
+        let candidates = (passage ? [above(), right()] : [right(), left(), above()]).compactMap { $0 } + [below()]
+
+        let others = Comments.onPage(page).filter { $0 !== a && Comments.hasCard($0) }
+        let earlier = Comments.onPage(page).prefix { $0 !== a }.filter { Comments.hasCard($0) && isOpen($0) }
+        let openCards = earlier.map { reader.cards.cardRect(for: $0, page: page) }
+        let otherIcons = others.map { $0.type == "Text" ? $0.bounds : (reader.cards.iconRect(for: $0) ?? $0.bounds) }
+        let own = (passage ? Comments.lineRects(of: a) : []) + [icon]
+        func rect(_ c: (CGPoint, CGFloat)) -> CGRect {
+            let sz = size(c.1)
+            return CGRect(x: c.0.x, y: c.0.y - sz.height, width: sz.width, height: sz.height)
+        }
+        // Never on another open card, then never on its own note, then not on other notes' icons.
+        func cost(_ c: (CGPoint, CGFloat)) -> Int {
+            let r = rect(c).insetBy(dx: 0.5, dy: 0.5)
+            return (openCards.contains { $0.intersects(r) } ? 4 : 0)
+                + (own.contains { $0.intersects(r) } ? 2 : 0)
+                + (otherIcons.contains { $0.intersects(r) } ? 1 : 0)
+        }
+        let best = candidates.enumerated().min { (cost($0.element), $0.offset) < (cost($1.element), $1.offset) }!.element
+        var p = best.0
+        let w = best.1
         // Its real height, at this width (typesetting is cached).
         let h = size(w).height
-        // Step down past open cards earlier on this page until it overlaps none of them.
-        let earlier = Comments.onPage(page).prefix { $0 !== a }.filter { Comments.hasCard($0) && isOpen($0) }
-        let others = earlier.map { reader.cards.cardRect(for: $0, page: page) }
+        // Still on an open card: step away from its own note, past them, until it overlaps none.
+        let goesUp = p.y - h >= icon.maxY - 0.5
         var moved = true, guardCount = 0
-        while moved && guardCount < others.count + 1 {
+        while moved && guardCount < openCards.count + 1 {
             moved = false; guardCount += 1
-            for r in others where r.intersects(CGRect(x: p.x, y: p.y - h, width: w, height: h)) {
-                p.y = r.minY - 6; moved = true
+            for r in openCards where r.intersects(CGRect(x: p.x, y: p.y - h, width: w, height: h)) {
+                p.y = goesUp ? r.maxY + 6 + h : r.minY - 6; moved = true
             }
         }
         // Keep it on the page.
@@ -488,7 +515,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         reader.cards.sync()
         positionEditor()
         Fade.in(ed, duration: 0.15, rise: 0)
-        scrollToShow(reader.cards.cardRect(for: a, page: page).insetBy(dx: 0, dy: -60), on: page)
+        // Keep your reading place when the editor already fits on screen.
+        let edRect = reader.convert(ed.frame, from: reader.overlayParent)
+        if !reader.clearRect.insetBy(dx: 0, dy: 4).contains(edRect) {
+            scrollToShow(reader.convert(edRect, to: page).insetBy(dx: 0, dy: -8), on: page)
+        }
         DispatchQueue.main.async { ed.focus() }
     }
 
@@ -496,10 +527,19 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         guard let ed = editor, let page = ed.annotation.page else { return }
         let host = reader.overlayParent
         let r = reader.cards.cardRect(for: ed.annotation, page: page)
-        let tl = host.convert(reader.convert(CGPoint(x: r.minX, y: r.maxY), from: page), from: reader)
         let w = max(CommentEditor.minWidth, r.width * reader.scaleFactor)
         let h = ed.preferredHeight
-        var f = CGRect(x: tl.x, y: host.isFlipped ? tl.y : tl.y - h, width: w, height: h)
+        // A card above its note grows upward as you type, so the editor never covers the note.
+        let icon = ed.annotation.type == "Text" ? ed.annotation.bounds : (reader.cards.iconRect(for: ed.annotation) ?? ed.annotation.bounds)
+        let growsUp = r.minY >= icon.maxY
+        var f: CGRect
+        if growsUp {
+            let bl = host.convert(reader.convert(CGPoint(x: r.minX, y: r.minY), from: page), from: reader)
+            f = CGRect(x: bl.x, y: host.isFlipped ? bl.y - h : bl.y, width: w, height: h)
+        } else {
+            let tl = host.convert(reader.convert(CGPoint(x: r.minX, y: r.maxY), from: page), from: reader)
+            f = CGRect(x: tl.x, y: host.isFlipped ? tl.y : tl.y - h, width: w, height: h)
+        }
         // Keep it on screen horizontally.
         let visible = host.convert(reader.bounds, from: reader)
         f.origin.x = max(visible.minX + 8, min(f.minX, visible.maxX - w - 8))
@@ -683,8 +723,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     func readerWillHandleClick(_ view: ReaderView) { commitEditing() }
 
     /// Back is about references: it appears once you have followed a link in the paper.
-    private var followedLink = false
-    func readerWillFollowLink(_ view: ReaderView) { followedLink = true }
+    func readerWillFollowLink(_ view: ReaderView) {}
 
     func readerContextMenu(_ view: ReaderView, for comment: PDFAnnotation?, at point: CGPoint, on page: PDFPage?) -> [NSMenuItem] {
         if isReadOnly { return [] }
@@ -899,6 +938,22 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     @objc func lastPage(_ sender: Any?) { reader.goToLastPage(sender) }
     @objc func goBack(_ sender: Any?) { reader.goBack(sender) }
     @objc func goForward(_ sender: Any?) { reader.goForward(sender) }
+
+    @objc func historyGroup(_ sender: NSToolbarItemGroup) {
+        if sender.selectedIndex == 0 { goBack(sender) } else { goForward(sender) }
+    }
+
+    private func updateHistoryButtons() {
+        guard let group = historyItem, group.subitems.count == 2 else { return }
+        let back = reader.canGoBack, fwd = reader.canGoForward
+        if group.subitems[0].isEnabled != back { group.subitems[0].isEnabled = back }
+        if group.subitems[1].isEnabled != fwd { group.subitems[1].isEnabled = fwd }
+        // The segmented control behind the group follows its items.
+        if let seg = group.view as? NSSegmentedControl, seg.segmentCount == 2 {
+            seg.setEnabled(back, forSegment: 0)
+            seg.setEnabled(fwd, forSegment: 1)
+        }
+    }
 
     @objc func goToPagePrompt(_ sender: Any?) {
         guard let window, let doc = reader.document else { return }
@@ -1163,6 +1218,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             return !(reader.currentSelection?.string ?? "").isEmpty
         case #selector(findNext(_:)), #selector(findPrevious(_:)):
             return !lastQuery.isEmpty
+        case #selector(goBack(_:)):
+            return reader.canGoBack
+        case #selector(goForward(_:)):
+            return reader.canGoForward
         case #selector(setDisplayMode(_:)):
             item.state = reader.displayMode.rawValue == item.tag ? .on : .off
             return true

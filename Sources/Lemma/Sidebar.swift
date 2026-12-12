@@ -813,7 +813,6 @@ final class PaperMacrosEditor: NSViewController {
         let done = NSButton(title: "Done", target: self, action: #selector(done))
         done.bezelStyle = .glass
         done.tintProminence = .primary
-        done.bezelColor = Palette.rubricUI
         done.keyEquivalent = "\r"
         done.keyEquivalentModifierMask = .command
         let footer = NSStackView(views: [NSView(), done])
