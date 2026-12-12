@@ -1,0 +1,421 @@
+import Foundation
+import PDFKit
+
+// References in books and papers without links: "(6.7)", "(II, Ex. 5.3)", "Theorem 3.1".
+// An index of where numbered items are stated is built from the text layer in the background;
+// ⌘-click on a reference jumps there. A wrong jump is worse than none: anything ambiguous,
+// citing another work, or not fully understood is refused.
+
+enum RefNS: Hashable { case statement, exercise, equation }
+
+struct RefKey: Hashable {
+    let scope: String?     // chapter id ("I"…"V", "A"…) when numbers restart per chapter
+    let ns: RefNS
+    let number: String     // normalized: "5.2A", "1.1.3"
+}
+
+struct RefTarget {
+    let key: RefKey
+    let kind: String
+    let pageIndex: Int
+    let labelRange: NSRange   // in page.string
+}
+
+enum RefResolution {
+    case target(RefTarget)
+    case selfDefinition
+    case refused(String)
+}
+
+struct RefToken {
+    let pageIndex: Int
+    let range: NSRange
+    let text: String
+    let resolution: RefResolution
+    var target: RefTarget? { if case .target(let t) = resolution { return t } else { return nil } }
+}
+
+final class RefIndex: @unchecked Sendable {   // immutable once built
+    let chapters: [(id: String, title: String, firstPage: Int)]
+    let pageChapter: [String?]
+    let chapterRelative: Bool
+    let bareNS: RefNS
+    let targets: [RefKey: [RefTarget]]
+    let labelRanges: [Int: [NSRange]]
+    private let chapterIDs: Set<String>
+
+    var statementCount: Int { targets.values.reduce(0) { $0 + $1.filter { $0.key.ns == .statement }.count } }
+
+    // MARK: Patterns
+
+    private static func re(_ p: String, _ o: NSRegularExpression.Options = []) -> NSRegularExpression {
+        try! NSRegularExpression(pattern: p, options: o)
+    }
+    private static let chapterHead = re(#"^[ \t]*(CHAPTER|Chapter|APPENDIX|Appendix)[ \t]+([IVX]{1,4}|\d{1,2}|[A-H])[ \t]*$"#)
+    private static let contentsHead = re(#"^\s*(Table of )?Contents\b"#)
+    private static let backHead = re(#"^(Bibliography|References|Index|Results from Algebra|Index of Notation|List of Symbols)\s*$"#)
+    private static let kinds = "Theorem|Proposition-Definition|Proposition|Lemma|Corollary|Examples?|Remarks?|Notation|Caution|Conjecture|Claim|Definition|Exercise|Problem|Fact|Construction|Question|THEOREM|PROPOSITION|LEMMA|COROLLARY|REMARK|EXAMPLE|DEFINITION"
+    private static let label = re(#"(?m)^[ \t]*("# + kinds + #")[ \t]+([0-9lIO]{1,2}(?:[ \t]?\.[ \t]?[0-9lIO]{1,2}){1,3}(?:\.?[A-Z])?)(?![\d.]*\d)(?=[ \t]*(?:\.(?=\s|$)|\(|:|$|[ \t][A-Z]))"#)
+    private static let exerciseHead = re(#"(?mi)^[ \t]*(exercises|problems)(?:[ \t]+for[ \t]+§[ \t]*[\d.]+)?[ \t]*\.?[ \t]*$"#)
+    private static let exerciseItem = re(#"(?m)^[ \t]*\*?[ \t]*([0-9lIO]{1,2}(?:[ \t]?\.[ \t]?[0-9lIO]{1,2}){1,2})(?![0-9lIO])\.?(?=[ \t])"#)
+    private static let paragraph = re(#"(?m)^[ \t]*(\d{1,2}\.\d{1,2})\.[ \t]+[A-Z]"#)
+    private static let equationStart = re(#"(?m)^[ \t]*\((\d{1,3}(?:\.\d{1,3}){1,2}[a-z]?)\)[ \t]"#)
+    private static let equationEnd = re(#"(?m)[ \t]\((\d{1,3}(?:\.\d{1,3}){1,2}[a-z]?)\)[ \t]*$"#)
+
+    private static let roman = "I I I|III|Ill|II|Il|11|IV|V|I|1|l"
+    private static let romanMap = ["I": "I", "1": "I", "l": "I", "II": "II", "Il": "II", "11": "II",
+                                   "III": "III", "Ill": "III", "I I I": "III", "IV": "IV", "V": "V"]
+    private static let seg = #"[0-9lIO](?: ?[0-9lIO])?"#
+    static let num = #"\d(?: ?\d)?[ \t]?\.[ \t]?"# + seg + #"(?:[ \t]?\.[ \t]?"# + seg + #")?(?:\.?[A-D])?"#
+    private static let atom = re(#"(?:App\.\s*(?<app>[ABC])\s*,\s*)?(?:(?<rom>"# + roman + #")\s*,\s*|(?<romd>III|II|IV)\.\s*)?(?:(?<ex>E[x~])\.?\s*)?(?<num>"# + num + #")(?<sub> ?[a-h£](?:,[a-h])*)?(?!\w)"#)
+    private static let group = re(#"[({]([^(){}\[\]\n]{1,160}(?:\n[^(){}\[\]\n]{1,160})?)([)}\]])"#)
+    private static let hasDecimal = re(#"\d[ \t]?\.[ \t]?[\dlIO]"#)
+    private static let tripleCite = re(#"^\s*\d{1,3}\s*,\s*(?:"# + roman + #")\s*,"#)
+    private static let citeOpen = re(#"\[\s*(?:\d{1,3}|EGA|SGA|[A-Z][A-Za-z]{0,6}\d{0,4})\s*[,\]]"#)
+    private static let fillers = re(#"\b(cf|see|See|also|proof|of|by|and|or|e\.g|i\.e)\b\.?|[,;~\-\s.]|§\s*\d+"#)
+    private static let keyword = re(#"(?i)\b(Theorems?|Propositions?|Lemmas?|Corollar(?:y|ies)|Examples?|Remarks?|Exercises?|Thm\.|Prop\.|Cor\.|Lem\.)[ \t]+("# + num + #")((?:\s*(?:,|and|or|et)\s+(?:"# + num + #"))*)"#)
+    private static let numOnly = re(num)
+    private static let citedAfter = re(#"^\s*(of|in)\s*[\[A-Z]"#)
+
+    // MARK: Normalizing
+
+    /// "l.llA" → "1.11A", "7 .6" → "7.6", "10.3.A" → "10.3A".
+    static func normalize(_ s: String) -> String {
+        var t = s.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "\t", with: "")
+        t = t.replacingOccurrences(of: #"\.(?=[A-Z]$)"#, with: "", options: .regularExpression)
+        return String(t.map { c -> Character in
+            switch c { case "l", "I": return "1"; case "O": return "0"; default: return c }
+        })
+    }
+
+    private static func twoLevel(_ n: String) -> (Int, Int)? {
+        let parts = n.split(separator: ".")
+        guard let a = Int(parts.first?.prefix { $0.isNumber } ?? "") else { return nil }
+        let b = parts.count > 1 ? Int(parts[1].prefix { $0.isNumber }) ?? 0 : 0
+        return (a, b)
+    }
+
+    // MARK: Building
+
+    /// `equationGap`: for a candidate equation number on a page, whether it stands apart from
+    /// the text at the margin (pass nil to find no equations).
+    init(texts: [String], equationApart: ((Int, NSRange) -> Bool)? = nil) {
+        let n = texts.count
+        func lines(_ s: String) -> [String] { s.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty } }
+        func matches(_ r: NSRegularExpression, _ s: String) -> Bool {
+            r.firstMatch(in: s, range: NSRange(location: 0, length: (s as NSString).length)) != nil
+        }
+
+        // Chapters: a "CHAPTER II" line near the top of a page; contents pages are skipped.
+        var chapters: [(id: String, title: String, firstPage: Int)] = []
+        for (i, page) in texts.enumerated() {
+            let ls = lines(page)
+            if ls.filter({ matches(Self.chapterHead, $0) }).count >= 2 { continue }
+            if let first = ls.first, matches(Self.contentsHead, first) { continue }
+            for (k, l) in ls.prefix(3).enumerated() {
+                let ns = l as NSString
+                guard let m = Self.chapterHead.firstMatch(in: l, range: NSRange(location: 0, length: ns.length)) else { continue }
+                let id = ns.substring(with: m.range(at: 2))
+                if chapters.last?.id == id { break }
+                chapters.append((id, k + 1 < ls.count ? ls[k + 1] : "", i))
+                break
+            }
+        }
+        var back: Int?
+        if let last = chapters.last {
+            for i in last.firstPage..<n {
+                if let first = lines(texts[i]).first, matches(Self.backHead, first) { back = i; break }
+            }
+        }
+        var pageChapter = [String?](repeating: nil, count: n)
+        for (k, c) in chapters.enumerated() {
+            let end = k + 1 < chapters.count ? chapters[k + 1].firstPage : (back ?? n)
+            for p in c.firstPage..<max(c.firstPage, end) { pageChapter[p] = c.id }
+        }
+        let noChapters = chapters.isEmpty
+        let bodyPages = (0..<n).filter { noChapters || pageChapter[$0] != nil }
+
+        // Definitions: theorem-like labels at the start of a line, exercises in their blocks,
+        // bare numbered paragraphs, in reading order.
+        enum Event { case label(String, String, Bool, NSRange), exHead, item(String, NSRange), para(String, NSRange) }
+        var events: [(page: Int, at: Int, event: Event)] = []
+        for p in bodyPages {
+            let s = texts[p] as NSString
+            let whole = NSRange(location: 0, length: s.length)
+            let pageLines = texts[p].components(separatedBy: "\n")
+            let firstNonEmpty = pageLines.firstIndex { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? 0
+            for m in Self.label.matches(in: texts[p], range: whole) {
+                let numRange = m.range(at: 2)
+                let afterStart = numRange.location + numRange.length
+                let after = s.substring(with: NSRange(location: afterStart, length: min(3, s.length - afterStart)))
+                    .trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+                let strong = after.first.map { ".(:".contains($0) } ?? false
+                var ok = strong
+                if !strong {
+                    // A weak label ("Lemma 3.2 If…") only where a statement can start.
+                    let lineStart = s.lineRange(for: NSRange(location: m.range(at: 1).location, length: 0)).location
+                    let lineNo = s.substring(to: lineStart).components(separatedBy: "\n").count - 1
+                    if lineNo == 0 { ok = false } else {
+                        let prev = pageLines[lineNo - 1]
+                        ok = lineNo - 1 == firstNonEmpty || prev.range(of: #"[.:)∎□]\s*$"#, options: .regularExpression) != nil
+                    }
+                }
+                guard ok else { continue }
+                let kind = s.substring(with: m.range(at: 1))
+                let range = NSRange(location: m.range(at: 1).location, length: afterStart - m.range(at: 1).location)
+                events.append((p, m.range.location, .label(kind, Self.normalize(s.substring(with: numRange)), strong, range)))
+            }
+            for m in Self.exerciseHead.matches(in: texts[p], range: whole) { events.append((p, m.range.location, .exHead)) }
+            for m in Self.exerciseItem.matches(in: texts[p], range: whole) {
+                events.append((p, m.range.location, .item(Self.normalize(s.substring(with: m.range(at: 1))), m.range(at: 1))))
+            }
+            for m in Self.paragraph.matches(in: texts[p], range: whole) {
+                events.append((p, m.range.location, .para(s.substring(with: m.range(at: 1)), m.range(at: 1))))
+            }
+        }
+        events.sort { ($0.page, $0.at) < ($1.page, $1.at) }
+
+        struct Cand { let scope: String?; let ns: RefNS; let num: String; let kind: String; let page: Int; let range: NSRange }
+        var cands: [Cand] = []
+        var inExercises = false, prevChapter: String?? = .none
+        var exSection: Int?, exLast = 0
+        var paraLast: [String: Int] = [:]
+        for e in events {
+            let ch = pageChapter[e.page]
+            if prevChapter == nil || prevChapter! != ch { inExercises = false; prevChapter = .some(ch) }
+            switch e.event {
+            case .exHead:
+                inExercises = true; exSection = nil; exLast = 0
+            case let .label(kind, num, _, range):
+                inExercises = false
+                let lower = kind.lowercased()
+                let ns: RefNS = (lower == "exercise" || lower == "problem") ? .exercise : .statement
+                cands.append(Cand(scope: ch, ns: ns, num: num, kind: kind, page: e.page, range: range))
+            case let .item(num, range):
+                guard inExercises else { continue }
+                let parts = num.split(separator: ".")
+                guard parts.count == 2, let s = Int(parts[0]), let k = Int(parts[1]) else { continue }
+                if let sec = exSection {
+                    if s == sec && exLast < k && k <= exLast + 2 {
+                        exLast = k
+                        cands.append(Cand(scope: ch, ns: .exercise, num: num, kind: "Exercise", page: e.page, range: range))
+                    }
+                } else if k == 1 {
+                    exSection = s; exLast = 1
+                    cands.append(Cand(scope: ch, ns: .exercise, num: num, kind: "Exercise", page: e.page, range: range))
+                }
+            case let .para(num, range):
+                guard !inExercises, let (s, k) = Self.twoLevel(num) else { continue }
+                let key = "\(ch ?? "-")/\(s)"
+                let last = paraLast[key] ?? 0
+                if (last == 0 && k == 1) || (last > 0 && k == last + 1) {
+                    paraLast[key] = k
+                    cands.append(Cand(scope: ch, ns: .statement, num: num, kind: "Paragraph", page: e.page, range: range))
+                }
+            }
+        }
+        // A bare paragraph number that is also a labelled statement: drop the paragraph.
+        let labelled = Set(cands.filter { $0.kind != "Paragraph" }.map { "\($0.scope ?? "-")|\($0.num)|\($0.ns)" })
+        cands.removeAll { $0.kind == "Paragraph" && labelled.contains("\($0.scope ?? "-")|\($0.num)|\(RefNS.statement)") }
+        // Within a section, numbers only go up: one going back is a mention or a restatement.
+        var lastSeen: [String: (Int, Int)] = [:]
+        cands = cands.filter { c in
+            guard let v = Self.twoLevel(c.num) else { return false }
+            let key = "\(c.scope ?? "-")|\(c.ns)|\(v.0)"
+            if let l = lastSeen[key], v < l { return false }
+            if let l = lastSeen[key], !(l < v) { return true }
+            lastSeen[key] = v
+            return true
+        }
+
+        // Equation numbers at the margin, standing apart from the text.
+        var equations: [Cand] = []
+        if let apart = equationApart {
+            for p in bodyPages {
+                let s = texts[p] as NSString
+                let whole = NSRange(location: 0, length: s.length)
+                for r in [Self.equationStart, Self.equationEnd] {
+                    for m in r.matches(in: texts[p], range: whole) where apart(p, m.range(at: 1)) {
+                        equations.append(Cand(scope: pageChapter[p], ns: .equation, num: s.substring(with: m.range(at: 1)),
+                                              kind: "Equation", page: p, range: m.range(at: 1)))
+                    }
+                }
+            }
+            // A number used twice in one scope is local to a proof: no target.
+            let counts = Dictionary(grouping: equations) { "\($0.scope ?? "-")|\($0.num)" }.mapValues(\.count)
+            equations.removeAll { counts["\($0.scope ?? "-")|\($0.num)"]! > 1 }
+        }
+
+        // Do numbers restart per chapter? (Hartshorne: yes, so "(5.3)" means this chapter's 5.3.)
+        let statements = cands.filter { $0.ns == .statement }
+        let chaptersPerNumber = Dictionary(grouping: statements, by: \.num).mapValues { Set($0.map { $0.scope ?? "-" }).count }
+        let reused = chaptersPerNumber.values.filter { $0 >= 2 }.count
+        let chapterRelative = !noChapters && chaptersPerNumber.count > 0 && Double(reused) / Double(chaptersPerNumber.count) >= 0.05
+        let bareNS: RefNS = equations.count >= 10 ? .equation : .statement
+
+        var targets: [RefKey: [RefTarget]] = [:]
+        var labelRanges: [Int: [NSRange]] = [:]
+        for c in cands + (bareNS == .equation ? equations : []) {
+            let key = RefKey(scope: chapterRelative ? c.scope : nil, ns: c.ns, number: c.num)
+            targets[key, default: []].append(RefTarget(key: key, kind: c.kind, pageIndex: c.page, labelRange: c.range))
+            labelRanges[c.page, default: []].append(c.range)
+        }
+        self.chapters = chapters
+        self.pageChapter = pageChapter
+        self.chapterRelative = chapterRelative
+        self.bareNS = bareNS
+        self.targets = targets
+        self.labelRanges = labelRanges
+        self.chapterIDs = Set(chapters.map(\.id))
+    }
+
+    // MARK: References on a page
+
+    private struct Parsed {
+        let range: NSRange
+        let chapter: String?
+        let exercise: Bool
+        let number: String
+        let external: Bool
+        let unparsed: Bool
+        let keyword: Bool
+        let selfDefinition: Bool
+    }
+
+    /// Whether `pos` lies inside a citation bracket opened on this line or the one before.
+    private static func inCitation(_ s: NSString, _ pos: Int) -> Bool {
+        var lineStart = s.range(of: "\n", options: .backwards, range: NSRange(location: 0, length: pos)).location
+        if lineStart != NSNotFound, lineStart > 0 {
+            lineStart = s.range(of: "\n", options: .backwards, range: NSRange(location: 0, length: lineStart)).location
+        }
+        let from = lineStart == NSNotFound ? 0 : lineStart
+        let open = s.range(of: "[", options: .backwards, range: NSRange(location: from, length: pos - from))
+        guard open.location != NSNotFound else { return false }
+        let between = s.substring(with: NSRange(location: open.location, length: pos - open.location))
+        if between.contains("]") { return false }
+        return citeOpen.firstMatch(in: s as String, options: .anchored,
+                                   range: NSRange(location: open.location, length: s.length - open.location)) != nil
+    }
+
+    func tokens(pageIndex p: Int, text: String) -> [RefToken] {
+        let s = text as NSString
+        let whole = NSRange(location: 0, length: s.length)
+        var parsed: [Parsed] = []
+        for g in Self.group.matches(in: text, range: whole) {
+            let bodyRange = g.range(at: 1)
+            let body = s.substring(with: bodyRange)
+            guard Self.hasDecimal.firstMatch(in: body, range: NSRange(location: 0, length: (body as NSString).length)) != nil else { continue }
+            let closing = s.substring(with: g.range(at: 2))
+            let external = closing == "]"
+                || Self.tripleCite.firstMatch(in: body, range: NSRange(location: 0, length: (body as NSString).length)) != nil
+                || Self.inCitation(s, g.range.location)
+            let bodyNS = body as NSString
+            let atoms = Self.atom.matches(in: body, range: NSRange(location: 0, length: bodyNS.length))
+            // Everything in the brackets must be understood, or none of it is used.
+            var rest = Self.atom.stringByReplacingMatches(in: body, range: NSRange(location: 0, length: bodyNS.length), withTemplate: "")
+            rest = Self.fillers.stringByReplacingMatches(in: rest, range: NSRange(location: 0, length: (rest as NSString).length), withTemplate: "")
+            var chapter: String?, exercise = false
+            for a in atoms {
+                func group(_ name: String) -> String? {
+                    let r = a.range(withName: name)
+                    return r.location == NSNotFound ? nil : bodyNS.substring(with: r)
+                }
+                if let app = group("app") { chapter = app; exercise = false }
+                if let r = group("rom") ?? group("romd") { chapter = Self.romanMap[r] ?? r; exercise = false }
+                if group("ex") != nil { exercise = true }
+                guard let num = group("num") else { continue }
+                parsed.append(Parsed(range: NSRange(location: bodyRange.location + a.range.location, length: a.range.length),
+                                     chapter: chapter, exercise: exercise, number: Self.normalize(num),
+                                     external: external, unparsed: !rest.isEmpty, keyword: false, selfDefinition: false))
+            }
+        }
+        let labels = labelRanges[p] ?? []
+        for m in Self.keyword.matches(in: text, range: whole) {
+            let kind = s.substring(with: m.range(at: 1)).lowercased()
+            let exercise = kind.hasPrefix("exercise")
+            let end = m.range.location + m.range.length
+            let after = s.substring(with: NSRange(location: end, length: min(12, s.length - end)))
+            let cited = Self.citedAfter.firstMatch(in: after, range: NSRange(location: 0, length: (after as NSString).length)) != nil
+                || Self.inCitation(s, m.range.location)
+            let isSelf = labels.contains { NSIntersectionRange($0, m.range).length > 0 }
+            // The first number with its kind word; any further ones ("Lemmas 2.1 and 2.3") on their own.
+            var ranges = [NSRange(location: m.range.location, length: m.range(at: 2).location + m.range(at: 2).length - m.range.location)]
+            if m.range(at: 3).length > 0 {
+                ranges += Self.numOnly.matches(in: text, range: m.range(at: 3)).map(\.range)
+            }
+            for (k, r) in ranges.enumerated() {
+                let num = k == 0 ? s.substring(with: m.range(at: 2)) : s.substring(with: r)
+                parsed.append(Parsed(range: r, chapter: nil, exercise: exercise, number: Self.normalize(num),
+                                     external: cited, unparsed: false, keyword: true, selfDefinition: isSelf))
+            }
+        }
+        return parsed.map { t in
+            RefToken(pageIndex: p, range: t.range, text: s.substring(with: t.range), resolution: resolve(t, page: p))
+        }
+    }
+
+    private func resolve(_ t: Parsed, page p: Int) -> RefResolution {
+        if t.selfDefinition { return .selfDefinition }
+        if t.external { return .refused("citation") }
+        if t.unparsed { return .refused("unparsed") }
+        let scope: String?
+        if chapterRelative {
+            guard let s = t.chapter ?? pageChapter[p] else { return .refused("no chapter here") }
+            guard chapterIDs.contains(s) else { return .refused("no such chapter") }
+            scope = s
+        } else {
+            // "(II, 3.4)" in a work without chapters refers to something else.
+            if t.chapter != nil { return .refused("chapter in a work without chapters") }
+            scope = nil
+        }
+        let ns: RefNS = t.exercise ? .exercise : (t.keyword ? .statement : bareNS)
+        let found = targets[RefKey(scope: scope, ns: ns, number: t.number)] ?? []
+        if found.count == 1 { return .target(found[0]) }
+        if found.count > 1 { return .refused("ambiguous") }
+        // The one allowed correction: the author left off an "A" (results quoted from algebra).
+        if ns == .statement, let last = t.number.last, last.isNumber {
+            let a = targets[RefKey(scope: scope, ns: .statement, number: t.number + "A")] ?? []
+            if a.count == 1 { return .target(a[0]) }
+        }
+        return .refused("not found")
+    }
+
+    // MARK: Building from a document
+
+    /// Whether this document needs it: a text layer, and few links of its own.
+    static func worthIndexing(_ doc: PDFDocument) -> Bool {
+        var chars = 0, links = 0
+        for i in 0..<min(40, doc.pageCount) { chars += doc.page(at: i)?.string?.count ?? 0 }
+        guard chars >= 2000 else { return false }
+        for i in 0..<doc.pageCount {
+            for a in doc.page(at: i)?.annotations ?? [] where a.type == "Link" {
+                if a.destination != nil || a.action is PDFActionGoTo { links += 1 }
+            }
+            if links >= 20 { return false }
+        }
+        return true
+    }
+
+    /// Builds the index for a document (call off the main thread, on its own PDFDocument).
+    static func build(_ doc: PDFDocument) -> RefIndex? {
+        guard worthIndexing(doc) else { return nil }
+        let texts = (0..<doc.pageCount).map { doc.page(at: $0)?.string ?? "" }
+        return RefIndex(texts: texts) { p, range in
+            // At the margin, well apart from the text beside it.
+            guard let page = doc.page(at: p), let label = page.selection(for: range)?.bounds(for: page),
+                  let text = page.string as NSString? else { return false }
+            let lineRange = text.lineRange(for: range)
+            let before = NSRange(location: lineRange.location, length: range.location - 1 - lineRange.location)
+            let afterStart = range.location + range.length + 1
+            let after = NSRange(location: afterStart, length: max(0, lineRange.location + lineRange.length - afterStart))
+            func extent(_ r: NSRange) -> CGRect? {
+                guard r.length > 0, !text.substring(with: r).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      let sel = page.selection(for: r) else { return nil }
+                return sel.bounds(for: page)
+            }
+            if let b = extent(before) { return label.minX - b.maxX >= 12 }
+            if let a = extent(after) { return a.minX - label.maxX >= 12 }
+            return false
+        }
+    }
+}

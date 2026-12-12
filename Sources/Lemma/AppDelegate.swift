@@ -15,11 +15,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         didFinishLaunching = true
         SelfTest.startIfRequested()
+        RefTest.startUITestIfRequested()
         // Warm up MathJax so the first comment feels instant.
         DispatchQueue.main.async { _ = MathEngine.shared.render("x", display: false, definitions: Settings.preamble) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             if NSDocumentController.shared.documents.isEmpty,
-               ProcessInfo.processInfo.environment["LEMMA_SELFTEST"] == nil {
+               ProcessInfo.processInfo.environment["LEMMA_SELFTEST"] == nil,
+               ProcessInfo.processInfo.environment["LEMMA_REFUI_TEST"] == nil {
                 NSDocumentController.shared.openDocument(nil)
             }
         }

@@ -194,6 +194,13 @@ final class Trail {
         onChange?()
     }
 
+    /// About to follow a link or reference: remember exactly where you are.
+    func departing() {
+        guard started, !travelling, let h = here() else { return }
+        record(h)
+        arrivedByJump = true
+    }
+
     // MARK: Going
 
     /// Keeps this place, so Back comes here (a temporary bookmark for this session).

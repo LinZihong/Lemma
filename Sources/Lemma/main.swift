@@ -7,6 +7,9 @@ if let i = args.firstIndex(of: "--render-test") {
 if let i = args.firstIndex(of: "--font-sheet"), i + 1 < args.count {
     RenderTest.fontSheet(args[i + 1])
 }
+if let i = args.firstIndex(of: "--ref-test"), i + 1 < args.count {
+    RefTest.run(args[i + 1])
+}
 if let i = args.firstIndex(of: "--inspect"), i + 1 < args.count {
     RenderTest.inspect(args[i + 1])
 }

@@ -13,6 +13,8 @@ struct HelpView: View {
         ("Move · delete a note", "Drag it · select it and press ⌫"),
         ("Highlight selection", "⌃⌘H"),
         ("Preview a reference (Theorem 2.1, (3.4), [12])", "Hover over the link; ⌘[ or ‹ to come back after clicking, ⌘] or › to go forward"),
+        ("Follow a reference in a book without links", "Hold ⌘ over “(5.3)” or “Theorem 4.3” to preview it; ⌘-click to go there"),
+        ("Come back to a place", "⌘D remembers it; Go ▸ Recent Places lists where you have been"),
         ("Find in the paper · filter your notes", "⌘F  ·  ⌥⌘F"),
         ("Contents · pages · notes", "⌥⌘2  ·  ⌥⌘3  ·  ⌥⌘4"),
     ]

@@ -114,6 +114,108 @@ final class ReaderView: PDFView {
         return false
     }
 
+    // MARK: References without links
+
+    /// Where numbered items are stated, for books without links (built in the background).
+    var refIndex: RefIndex? { didSet { refCache = [:]; hideRefUnderline() } }
+    private var refCache: [Int: [(RefToken, [CGRect])]] = [:]
+    private var refUnderline: RefUnderlineView?
+    private var refHoverKey: String?
+
+    /// The references on a page that lead somewhere, with their rectangles (worked out once).
+    private func refTargets(on page: PDFPage) -> [(RefToken, [CGRect])] {
+        guard let refIndex, let doc = document else { return [] }
+        let i = doc.index(for: page)
+        if let c = refCache[i] { return c }
+        let found = refIndex.tokens(pageIndex: i, text: page.string ?? "").filter { $0.target != nil }.map { t in
+            (t, page.selection(for: t.range)?.selectionsByLine().map { $0.bounds(for: page) } ?? [])
+        }
+        refCache[i] = found
+        return found
+    }
+
+    func refTarget(at pp: CGPoint, on page: PDFPage) -> (RefToken, [CGRect])? {
+        refTargets(on: page).first { $0.1.contains { $0.insetBy(dx: -1, dy: -2).contains(pp) } }
+    }
+
+    /// The token under a point, among `tokens` (for tests: the same geometry as a click).
+    static func refToken(at pp: CGPoint, in tokens: [RefToken], page: PDFPage) -> RefToken? {
+        tokens.first { t in
+            t.target != nil && (page.selection(for: t.range)?.selectionsByLine() ?? []).contains {
+                $0.bounds(for: page).insetBy(dx: -1, dy: -2).contains(pp)
+            }
+        }
+    }
+
+    /// With ⌘ held over a reference: a link's cursor and underline, and a preview of where it
+    /// leads. Returns whether the pointer is over one.
+    @discardableResult
+    private func updateRefHover(_ windowPoint: NSPoint, command: Bool) -> Bool {
+        guard command, !isPlacingNote, let (page, pp) = locate(windowPoint),
+              cards.card(at: pp, on: page) == nil, let (tok, rects) = refTarget(at: pp, on: page),
+              let t = tok.target, let doc = document, let target = doc.page(at: t.pageIndex) else {
+            hideRefUnderline()
+            return false
+        }
+        NSCursor.pointingHand.set()
+        let key = "\(tok.pageIndex):\(tok.range.location)"
+        if refHoverKey != key {
+            refHoverKey = key
+            showRefUnderline(rects, on: page)
+        }
+        let anchor = rects.dropFirst().reduce(rects.first ?? .zero) { $0.union($1) }
+        let idx = t.pageIndex + 1
+        let pageName = target.label.map { $0 != "\(idx)" ? "p. \($0)" : "p. \(idx)" } ?? "p. \(idx)"
+        let what = t.kind == "Paragraph" || t.kind == "Equation" ? "" : t.kind + " "
+        linkPreview.hover(key: key, anchor: anchor, on: page, destination: destination(of: t, on: target),
+                          caption: "\(what)\(t.key.number)  ·  \(pageName)  ·  ⌘-click to go, ⌘[ to come back", in: self)
+        return true
+    }
+
+    private func destination(of t: RefTarget, on page: PDFPage) -> PDFDestination {
+        let box = page.bounds(for: .cropBox)
+        let line = page.selection(for: t.labelRange).map { $0.selectionsByLine().first?.bounds(for: page) ?? $0.bounds(for: page) }
+        return PDFDestination(page: page, at: CGPoint(x: box.minX, y: min((line?.maxY ?? box.maxY) + 30, box.maxY)))
+    }
+
+    /// Goes to where a numbered item is stated, and lights its line up for a moment.
+    func jump(to t: RefTarget) {
+        guard let doc = document, let page = doc.page(at: t.pageIndex) else { return }
+        linkPreview.close()
+        go(to: destination(of: t, on: page))
+        guard let sel = page.selection(for: t.labelRange) else { return }
+        let line = sel.selectionsByLine().first?.bounds(for: page) ?? sel.bounds(for: page)
+        let flash = page.selectionForLine(at: CGPoint(x: line.midX, y: line.midY)) ?? sel
+        flash.color = NSColor.systemYellow.withAlphaComponent(0.55)
+        highlightedSelections = (highlightedSelections ?? []) + [flash]
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self else { return }
+            let rest = (self.highlightedSelections ?? []).filter { $0 !== flash }
+            self.highlightedSelections = rest.isEmpty ? nil : rest
+        }
+    }
+
+    private func showRefUnderline(_ rects: [CGRect], on page: PDFPage) {
+        let host = pageLayer
+        let inHost = rects.map { host.convert(convert($0, from: page), from: self) }
+        guard let first = inHost.first else { return }
+        let frame = inHost.dropFirst().reduce(first) { $0.union($1) }.insetBy(dx: -1, dy: -2)
+        let v = refUnderline ?? RefUnderlineView()
+        if v.superview !== host { host.addSubview(v) }
+        v.frame = frame
+        v.lines = inHost.map { r in
+            let local = v.convert(r, from: host)
+            return CGRect(x: local.minX, y: v.isFlipped ? local.maxY : local.minY, width: local.width, height: 0)
+        }
+        refUnderline = v
+    }
+
+    func hideRefUnderline() {
+        refHoverKey = nil
+        refUnderline?.removeFromSuperview()
+        refUnderline = nil
+    }
+
     // MARK: Back and Forward
 
     /// PDFView answers ⌘[ and ⌘] with its own history; Lemma's trail answers instead.
@@ -225,6 +327,15 @@ final class ReaderView: PDFView {
             trackCardDrag(of: a, on: page, from: pp)
             return
         }
+        // ⌘-click on a reference in a book without links ("(II, 5.3)", "Theorem 3.1"): go there.
+        if event.modifierFlags.contains(.command), event.clickCount == 1, let (tok, _) = refTarget(at: pp, on: page),
+           let t = tok.target {
+            select(nil)
+            hideRefUnderline()
+            noteDelegate?.readerWillFollowLink(self)
+            jump(to: t)
+            return
+        }
         // A link (even inside a commented passage) is followed, not taken as a click on the note.
         if let link = page.annotation(at: pp), link.type == "Link" {
             select(nil)
@@ -278,7 +389,8 @@ final class ReaderView: PDFView {
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
         if isPlacingNote { NSCursor.crosshair.set(); return }
-        guard let (page, pp) = locate(event.locationInWindow) else { linkPreview.leave(); return }
+        guard let (page, pp) = locate(event.locationInWindow) else { linkPreview.leave(); hideRefUnderline(); return }
+        if updateRefHover(event.locationInWindow, command: event.modifierFlags.contains(.command)) { return }
         if commentIcon(at: pp, on: page) != nil { NSCursor.pointingHand.set() }
         if cards.card(at: pp, on: page) == nil, let link = page.annotation(at: pp), link.type == "Link",
            let dest = ReaderView.internalDestination(of: link) {
@@ -291,9 +403,20 @@ final class ReaderView: PDFView {
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
         linkPreview.leave()
+        hideRefUnderline()
+    }
+
+    /// Pressing or letting go of ⌘ over a reference shows or hides it as a link.
+    override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        guard let window else { return }
+        let p = window.mouseLocationOutsideOfEventStream
+        guard bounds.contains(convert(p, from: nil)) else { return }
+        if !updateRefHover(p, command: event.modifierFlags.contains(.command)) { linkPreview.leave() }
     }
 
     override func scrollWheel(with event: NSEvent) {
+        hideRefUnderline()
         linkPreview.close()
         super.scrollWheel(with: event)
     }
@@ -445,34 +568,40 @@ final class GlassHint: NSGlassEffectView {
 /// points to, so you don't lose your spot to look something up.
 final class LinkPreviewController: NSObject, NSPopoverDelegate {
     private var popover: NSPopover?
-    private weak var currentLink: PDFAnnotation?
+    private var currentKey: AnyHashable?
     private var pending: DispatchWorkItem?
 
     func hover(link: PDFAnnotation, on page: PDFPage, destination: PDFDestination, in view: PDFView) {
-        if currentLink === link { return }
+        hover(key: ObjectIdentifier(link), anchor: link.bounds, on: page, destination: destination, in: view)
+    }
+
+    /// A preview of `destination`, shown beside `anchor` (page space) after a short rest.
+    func hover(key: AnyHashable, anchor: CGRect, on page: PDFPage, destination: PDFDestination,
+               caption: String? = nil, in view: PDFView) {
+        if currentKey == key { return }
         close()
-        currentLink = link
+        currentKey = key
         let work = DispatchWorkItem { [weak self, weak view] in
-            guard let self, let view, self.currentLink === link else { return }
-            self.show(link: link, on: page, destination: destination, in: view)
+            guard let self, let view, self.currentKey == key else { return }
+            self.show(anchor: anchor, on: page, destination: destination, caption: caption, in: view)
         }
         pending = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
     func leave() {
-        guard currentLink != nil else { return }
+        guard currentKey != nil else { return }
         close()
     }
 
     func close() {
         pending?.cancel(); pending = nil
-        currentLink = nil
+        currentKey = nil
         popover?.close()
         popover = nil
     }
 
-    private func show(link: PDFAnnotation, on page: PDFPage, destination: PDFDestination, in view: PDFView) {
+    private func show(anchor: CGRect, on page: PDFPage, destination: PDFDestination, caption text: String?, in view: PDFView) {
         guard let target = destination.page, let image = LinkPreviewController.render(destination, on: target) else { return }
         let vc = NSViewController()
         let iv = NSImageView(image: image)
@@ -480,7 +609,7 @@ final class LinkPreviewController: NSObject, NSPopoverDelegate {
         iv.wantsLayer = true
         iv.layer?.cornerRadius = 6
         iv.layer?.masksToBounds = true
-        let caption = NSTextField(labelWithString: LinkPreviewController.caption(for: target))
+        let caption = NSTextField(labelWithString: text ?? LinkPreviewController.caption(for: target))
         caption.font = .systemFont(ofSize: 10.5, weight: .medium)
         caption.textColor = .secondaryLabelColor
         let stack = NSStackView(views: [iv, caption])
@@ -495,7 +624,7 @@ final class LinkPreviewController: NSObject, NSPopoverDelegate {
         pop.contentViewController = vc
         pop.delegate = self
         popover = pop
-        let rect = view.convert(link.bounds, from: page)
+        let rect = view.convert(anchor, from: page)
         pop.show(relativeTo: rect, of: view, preferredEdge: .maxY)
     }
 
@@ -531,5 +660,15 @@ final class LinkPreviewController: NSObject, NSPopoverDelegate {
         guard let sel = page.selection(for: page.bounds(for: .cropBox)) else { return nil }
         let b = sel.bounds(for: page)
         return b.width > 50 ? b : nil
+    }
+}
+
+/// The underline under a reference while ⌘ is held over it.
+final class RefUnderlineView: NSView {
+    var lines: [CGRect] = [] { didSet { needsDisplay = true } }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.controlAccentColor.setFill()
+        for l in lines { NSRect(x: l.minX, y: l.minY - (isFlipped ? 1 : 0), width: l.width, height: 1).fill() }
     }
 }

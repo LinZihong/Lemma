@@ -138,6 +138,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         trail.attach(reader)
         trail.onChange = { [weak self] in self?.updateHistoryButtons() }
         trail.reset()
+        buildReferenceIndex()
         reader.cards.attach()
         reader.cards.reset()
         navigator.attach(reader)
@@ -723,7 +724,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     func readerWillHandleClick(_ view: ReaderView) { commitEditing() }
 
     /// Back is about references: it appears once you have followed a link in the paper.
-    func readerWillFollowLink(_ view: ReaderView) {}
+    func readerWillFollowLink(_ view: ReaderView) { trail.departing() }
 
     func readerContextMenu(_ view: ReaderView, for comment: PDFAnnotation?, at point: CGPoint, on page: PDFPage?) -> [NSMenuItem] {
         if isReadOnly { return [] }
@@ -775,6 +776,26 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             items.append(ClosureMenuItem(title: "Remove Highlight") { [weak self] in self?.remove([(hl, page)], action: "Remove Highlight") })
         }
         return items
+    }
+
+    // MARK: References without links
+
+    private var refGeneration = 0
+
+    /// Reads the book's text in the background to learn where its numbered items are stated,
+    /// so ⌘-click on "(II, 5.3)" can go there. Nothing for documents with links of their own.
+    private func buildReferenceIndex() {
+        reader.refIndex = nil
+        refGeneration += 1
+        let generation = refGeneration
+        guard let url = lemmaDocument?.fileURL else { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let index = PDFDocument(url: url).flatMap(RefIndex.build)
+            DispatchQueue.main.async {
+                guard let self, self.refGeneration == generation else { return }
+                self.reader.refIndex = index
+            }
+        }
     }
 
     // MARK: Navigating notes
