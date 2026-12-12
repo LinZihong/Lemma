@@ -22,7 +22,7 @@ final class Trail {
     static let settle: TimeInterval = 0.5     // no movement this long: scrolling has stopped
     static let dwell: TimeInterval = 3        // stopped this long: you were reading there
     static let farScreens: CGFloat = 2        // a scroll this long leaves a place behind
-    static let jumpScreens: CGFloat = 0.9     // moved this far in one step: a jump
+    static let jumpScreens: CGFloat = 1.25    // moved this far in one step: a jump (Page Down is less)
     static let sameScreens: CGFloat = 0.5     // closer than this: the same place
     static let cap = 60
 
@@ -32,12 +32,16 @@ final class Trail {
 
     private weak var reader: ReaderView?
     private var observer: NSObjectProtocol?
+    private var zoomObserver: NSObjectProtocol?
     private var started = false
     private var travelling = false
     private var arrivedByJump = false
     private var last: Place?
     private var lastMove = Date.distantPast
     private var lastScale: CGFloat = 0
+    private var lastZoom = Date.distantPast
+    private var zoomedSinceSettle = false
+    private var travelStart = Date.distantPast
     private var settled: Place?
     private var settleTimer: Timer?
     private var dwellTimer: Timer?
@@ -48,13 +52,17 @@ final class Trail {
         clip.postsBoundsChangedNotifications = true
         observer = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip,
                                                           queue: .main) { [weak self] _ in self?.moved() }
+        zoomObserver = NotificationCenter.default.addObserver(forName: .PDFViewScaleChanged, object: reader,
+                                                              queue: .main) { [weak self] _ in
+            self?.lastZoom = Date(); self?.zoomedSinceSettle = true
+        }
     }
 
     /// A new document (or the same one reloaded): forget everything, then start once the
     /// saved reading position has been restored.
     func reset() {
         back = []; forward = []; settled = nil; last = nil
-        started = false; travelling = false; arrivedByJump = false
+        started = false; travelling = false; arrivedByJump = false; zoomedSinceSettle = false
         settleTimer?.invalidate(); dwellTimer?.invalidate()
         onChange?()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
@@ -67,7 +75,7 @@ final class Trail {
     }
 
     deinit {
-        if let observer { NotificationCenter.default.removeObserver(observer) }
+        for o in [observer, zoomObserver].compactMap({ $0 }) { NotificationCenter.default.removeObserver(o) }
         settleTimer?.invalidate(); dwellTimer?.invalidate()
     }
 
@@ -83,7 +91,15 @@ final class Trail {
         let idx = doc.index(for: page)
         guard idx != NSNotFound else { return nil }
         let p = reader.convert(corner, to: page)
-        return Place(page: idx, point: p, label: Trail.label(page: page, index: idx, y: p.y))
+        return Place(page: idx, point: p, label: "")
+    }
+
+    /// The same place with its label (worked out only when it is kept: it reads the page's text).
+    private func labelled(_ p: Place) -> Place {
+        guard p.label.isEmpty, let page = reader?.document?.page(at: p.page) else { return p }
+        var q = p
+        q.label = Trail.label(page: page, index: p.page, y: p.point.y)
+        return q
     }
 
     /// Vertical distance between two places, in screens, at the current zoom.
@@ -91,9 +107,12 @@ final class Trail {
         guard let reader, let doc = reader.document,
               let pa = doc.page(at: a.page), let pb = doc.page(at: b.page) else { return .infinity }
         let shown = Set(reader.visiblePages.map { doc.index(for: $0) })
-        // Single-page modes: another page is always far.
+        // Single-page modes: turning to the next page is about a screen (reading on, not a jump);
+        // further pages count a screen each.
         if !reader.displayMode.isContinuous, a.page != b.page, !(shown.contains(a.page) && shown.contains(b.page)) {
-            return .infinity
+            let perSpread: CGFloat = reader.displayMode == .twoUp ? 2 : 1
+            let spreads = (CGFloat(abs(a.page - b.page)) / perSpread).rounded(.up)
+            return spreads <= 1 ? 0.8 : spreads
         }
         let ya = reader.convert(a.point, from: pa).y, yb = reader.convert(b.point, from: pb).y
         let h = max(reader.bounds.height, 1)
@@ -119,8 +138,12 @@ final class Trail {
         guard started, let now = here() else { return }
         let restingBefore = Date().timeIntervalSince(lastMove) >= Trail.settle
         // Zooming (or the sidebar resizing the page) moves the corner, not you.
-        let zoomed = abs((reader?.scaleFactor ?? 0) - lastScale) > 0.001
+        if abs((reader?.scaleFactor ?? 0) - lastScale) > 0.001 { lastZoom = Date(); zoomedSinceSettle = true }
         lastScale = reader?.scaleFactor ?? 0
+        // Just after zooming, Lemma may scroll a selected note back into view: not a jump either.
+        let zoomed = Date().timeIntervalSince(lastZoom) < 1.0
+        // Travelling ends when you arrive, or once you take over (scrolling on, say).
+        if travelling, Date().timeIntervalSince(travelStart) > 1.0 { travelling = false; settled = last }
         if !travelling, !zoomed, let prev = last, screens(prev, now) >= Trail.jumpScreens {
             // A jump: remember where you were — exactly there if you were at rest, otherwise
             // (dragging the scroller, say) where you last read.
@@ -139,9 +162,10 @@ final class Trail {
     private func didSettle() {
         guard let now = here() else { return }
         last = now
-        if travelling || arrivedByJump {
+        if travelling || arrivedByJump || zoomedSinceSettle {
+            // Zoomed: the old place is measured afresh from here (the zoom moved the corner, not you).
             // You came here on purpose: this is where you are now.
-            travelling = false; arrivedByJump = false
+            travelling = false; arrivedByJump = false; zoomedSinceSettle = false
             settled = now
             return
         }
@@ -159,7 +183,7 @@ final class Trail {
 
     private func record(_ p: Place) {
         t("record \(d(p)) settled \(d(settled)) here \(d(here())) mode \(reader?.displayMode.rawValue ?? -1)")
-        var p = p
+        var p = labelled(p)
         if let top = back.last, screens(top, p) < Trail.sameScreens {
             p.marked = p.marked || top.marked
             back.removeLast()
@@ -184,15 +208,32 @@ final class Trail {
     var canGoForward: Bool { !forward.isEmpty }
 
     func goBack() {
-        guard let p = back.popLast() else { return }
-        if let h = here() { forward.append(h) }
+        guard var h = here().map(labelled) else { return }
+        // A place you are already at (just remembered with ⌘D, say) is passed over, keeping its mark.
+        while let top = back.last, screens(top, h) < Trail.sameScreens {
+            h.marked = h.marked || top.marked
+            back.removeLast()
+        }
+        guard let p = back.popLast() else { onChange?(); NSSound.beep(); return }
+        forward.append(h)
         travel(to: p)
     }
 
     func goForward() {
         guard let p = forward.popLast() else { return }
-        if let h = here() { back.append(h) }
+        if let h = here().map(labelled) { back.append(h) }
         travel(to: p)
+    }
+
+    /// Moves the view (Next Page, say) without leaving a place behind.
+    func quietly(_ move: () -> Void) {
+        travelling = true
+        travelStart = Date()
+        move()
+        settleTimer?.invalidate()
+        settleTimer = Timer.scheduledTimer(withTimeInterval: Trail.settle, repeats: false) { [weak self] _ in
+            self?.didSettle()
+        }
     }
 
     /// Goes straight to a place in the Back list, as Safari's History does.
@@ -201,7 +242,7 @@ final class Trail {
         let p = back[index]
         var passed = Array(back[(index + 1)...])
         back.removeSubrange(index...)
-        if let h = here() { passed.append(h) }
+        if let h = here().map(labelled) { passed.append(h) }
         forward.append(contentsOf: passed.reversed())
         travel(to: p)
     }
@@ -209,6 +250,7 @@ final class Trail {
     private func travel(to p: Place) {
         guard let reader, let page = reader.document?.page(at: p.page) else { return }
         travelling = true
+        travelStart = Date()
         reader.go(to: PDFDestination(page: page, at: p.point))
         t("travel to \(d(p)) now \(d(here())) insets \(reader.documentView?.enclosingScrollView?.contentInsets.top ?? -1)")
         // Arriving where you already are moves nothing: settle anyway.

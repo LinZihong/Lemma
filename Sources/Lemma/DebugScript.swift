@@ -589,12 +589,40 @@ enum SelfTest {
                     wc.goForward(nil)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                         print("trail after Forward:", trailState(wc), "on page", wc.trail.here()?.page ?? -1)
-                        wc.reader.autoScales = true
+                        // ⌘[ reaches the page view first (PDFView has its own goBack:): it must use the trail.
+                        let valid = wc.reader.canGoBack
+                        let n = wc.trail.back.count
+                        wc.reader.goBack(nil)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                            print("page view Back: enabled \(valid) back \(n) -> \(wc.trail.back.count) fwd \(wc.trail.forward.count)")
+                            // Zoom in a lot here, then rest: nothing recorded.
+                            let before = wc.trail.back.count
+                            wc.reader.scaleFactor = wc.reader.scaleFactor * 3
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                                wc.reader.scaleFactor = wc.reader.scaleFactor / 3
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                                    print("zoom in and out records nothing:", wc.trail.back.count == before, "fwd kept:", wc.trail.forward.count)
+                                    // Jump, ⌘D, then Back at once: goes to the place before, not nowhere.
+                                    if let p0 = wc.reader.document?.page(at: 0) { wc.reader.go(to: PDFDestination(page: p0, at: CGPoint(x: 0, y: 300))) }
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                                    let target = wc.trail.back.last
+                                    wc.markPlace(nil)
+                                    wc.goBack(nil)
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                                        let h = wc.trail.here()
+                                        print("mark then Back moves:", h.map { $0.page == target?.page && abs($0.point.y - (target?.point.y ?? 0)) < 2 } ?? false,
+                                              "mark kept in forward:", wc.trail.forward.last?.marked ?? false)
+                                        wc.reader.autoScales = true
+                                    }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }))
-        steps.append((4.0, { }))
+        steps.append((9.0, { }))
         steps.append((1.0, {
             snap("08-final")
             func check(_ doc: PDFDocument, _ label: String) {

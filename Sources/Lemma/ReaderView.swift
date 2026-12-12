@@ -114,6 +114,16 @@ final class ReaderView: PDFView {
         return false
     }
 
+    // MARK: Back and Forward
+
+    /// PDFView answers ⌘[ and ⌘] with its own history; Lemma's trail answers instead.
+    private var trailOwner: DocumentWindowController? { window?.windowController as? DocumentWindowController }
+    override func goBack(_ sender: Any?) { trailOwner?.goBack(sender) }
+    override func goForward(_ sender: Any?) { trailOwner?.goForward(sender) }
+    override var canGoBack: Bool { trailOwner?.trail.canGoBack ?? false }
+    override var canGoForward: Bool { trailOwner?.trail.canGoForward ?? false }
+    // (PDFView validates its Back and Forward menu items through canGoBack and canGoForward.)
+
     override func hitTest(_ point: NSPoint) -> NSView? {
         let v = super.hitTest(point)
         if let v, v !== self, ReaderView.isNoteIcon(v) { return self }

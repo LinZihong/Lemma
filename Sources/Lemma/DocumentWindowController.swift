@@ -932,8 +932,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         reader.autoScales = true
     }
 
-    @objc func previousPage(_ sender: Any?) { reader.goToPreviousPage(sender) }
-    @objc func nextPage(_ sender: Any?) { reader.goToNextPage(sender) }
+    // Turning a page is reading on: it leaves nothing in Back.
+    @objc func previousPage(_ sender: Any?) { trail.quietly { reader.goToPreviousPage(sender) } }
+    @objc func nextPage(_ sender: Any?) { trail.quietly { reader.goToNextPage(sender) } }
     @objc func firstPage(_ sender: Any?) { reader.goToFirstPage(sender) }
     @objc func lastPage(_ sender: Any?) { reader.goToLastPage(sender) }
     @objc func goBack(_ sender: Any?) { trail.goBack() }
