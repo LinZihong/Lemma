@@ -710,7 +710,17 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
                 let before = s.substring(with: NSRange(location: from, length: m.range.location - from))
                 guard Self.romanRefBefore.firstMatch(in: before, range: NSRange(location: 0, length: (before as NSString).length)) == nil else { continue }
                 let rom = s.substring(with: m.range(at: 2))
-                let kind = m.range(at: 1).location != NSNotFound ? s.substring(with: m.range(at: 1)) : nil
+                var kind = m.range(at: 1).location != NSNotFound ? s.substring(with: m.range(at: 1)) : nil
+                if kind == nil {
+                    // "Exer-⏎cise II.3": the word was hyphenated over the line break.
+                    let hfrom = max(0, m.range.location - 24)
+                    let back = s.substring(with: NSRange(location: hfrom, length: m.range.location - hfrom))
+                    if let h = back.range(of: #"([A-Za-z]+)-\s*\n\s*([a-z]+)\s*$"#, options: .regularExpression) {
+                        let joined = back[h].replacingOccurrences(of: #"-\s*\n\s*"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+                        let root = Self.kindRoot(joined)
+                        if ["theorem", "proposition", "lemma", "corollary", "definition", "exercise", "example", "remark", "conjecture"].contains(root) { kind = joined }
+                    }
+                }
                 var number = s.substring(with: m.range(at: 3)).replacingOccurrences(of: " ", with: "")
                 if m.range(at: 4).location != NSNotFound { number += s.substring(with: m.range(at: 4)) }
                 var t = Parsed(range: m.range, chapter: Self.romanMap[rom] ?? rom, exercise: kind?.lowercased().hasPrefix("exercise") ?? false,
@@ -914,7 +924,11 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
                             for q in [pi, pi - 1, pi + 1, pi - 2] where q >= 0 && q < texts.count && !placed {
                                 let ts = texts[q] as NSString
                                 guard let r, !word.isEmpty else { break }
-                                for h in r.matches(in: texts[q], range: NSRange(location: 0, length: ts.length)) {
+                                // The page's first line is its running header; the heading is further down if it is there at all.
+                                let firstLine = ts.lineRange(for: NSRange(location: 0, length: 0))
+                                let hits = r.matches(in: texts[q], range: NSRange(location: 0, length: ts.length))
+                                let ordered = hits.filter { $0.range.location >= firstLine.location + firstLine.length } + hits.filter { $0.range.location < firstLine.location + firstLine.length }
+                                for h in ordered {
                                     let line = ts.lineRange(for: h.range)
                                     let text = ts.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines)
                                     let next = line.location + line.length < ts.length ? ts.substring(with: ts.lineRange(for: NSRange(location: line.location + line.length, length: 0))) : ""

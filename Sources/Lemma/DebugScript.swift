@@ -418,7 +418,7 @@ enum SelfTest {
             // A point in a margin that the window really delivers to the page, with no text or note there.
             let box = page.bounds(for: .cropBox)
             let mid = wc.reader.convert(CGPoint(x: wc.reader.bounds.midX, y: wc.reader.clearRect.midY), to: page)
-            var blank: CGPoint?
+            var blank: CGPoint?, blankOnPage: CGPoint?
             search: for x in [box.maxX - 14, box.minX + 14, box.maxX - 30, box.minX + 30] {
                 for dy in stride(from: CGFloat(0), through: 200, by: 20) {
                     for y in [mid.y + dy, mid.y - dy] {
@@ -431,13 +431,16 @@ enum SelfTest {
                               page.annotations.allSatisfy({ !$0.bounds.insetBy(dx: -6, dy: -6).contains(pp) }),
                               wc.reader.cards.card(at: pp, on: page) == nil,
                               wc.reader.commentIcon(at: pp, on: page) == nil else { continue }
-                        blank = wp; break search
+                        blank = wp; blankOnPage = pp; break search
                     }
                 }
             }
             print("blank point on paper found:", blank != nil)
+
             guard let blank else { return }
-            post(wc, at: blank, count: 1)
+            // Straight to the reader, as the other clicks: a posted click to a window that is not key only activates it.
+            _ = blank
+            if let pp = blankOnPage { click(wc, pp, on: page) }
         }))
         steps.append((0.4, {
             guard let wc = wc(), let hl = comments().first(where: { $0.type == "Highlight" }) else { return }
