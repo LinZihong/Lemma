@@ -95,7 +95,7 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
     private static let tripleCite = re(#"^\s*\d{1,3}\s*,\s*(?:"# + roman + #")\s*,"#)
     private static let citeOpen = re(#"\[\s*(?:\d{1,3}|EGA|SGA|[A-Z][A-Za-z]{0,6}\d{0,4})\s*[,\]]"#)
     private static let fillers = re(#"\b(cf|see|See|also|proof|of|by|and|or|e\.g|i\.e)\b\.?|[,;~\-\s.]|§\s*\d+"#)
-    private static let keyword = re(#"(?i)\b(Theorems?|Propositions?|Lemmas?|Corollar(?:y|ies)|Examples?|Remarks?|Exercises?|Thm\.|Prop\.|Cor\.|Lem\.)(?:[ \t]+|[ \t]*\n[ \t]*(?=\())(\([ \t]?)?("# + num + #")([ \t]?\))?((?:\s*(?:,|and|or|et)\s+\(?(?:"# + num + #")\)?)*)"#)
+    private static let keyword = re(#"(?i)\b(Theorems?|Propositions?|Lemmas?|Corollar(?:y|ies)|Examples?|Remarks?|Exercises?|Thm\.|Prop\.|Cor\.|Lem\.)(?:[ \t]+|[ \t]*\n[ \t]*(?=\())(\([ \t]?)?("# + num + #")(?![A-Za-z])([ \t]?\))?((?:\s*(?:,|and|or|et)\s+\(?(?:"# + num + #")\)?)*)"#)
     private static let numOnly = re(num)
     private static let citedAfter = re(#"^\s*(of|in)\s*[\[A-Z]"#)
 
@@ -131,7 +131,7 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
 
     /// `equationGap`: for a candidate equation number on a page, whether it stands apart from
     /// the text at the margin (pass nil to find no equations).
-    init(texts: [String], equationApart: ((Int, NSRange) -> Bool)? = nil) {
+    init(texts: [String], outline: [(id: String, title: String, firstPage: Int)] = [], equationApart: ((Int, NSRange) -> Bool)? = nil) {
         let n = texts.count
         func lines(_ s: String) -> [String] { s.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty } }
         func matches(_ r: NSRegularExpression, _ s: String) -> Bool {
@@ -152,6 +152,21 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
                 chapters.append((id, k + 1 < ls.count ? ls[k + 1] : "", i))
                 break
             }
+        }
+        // Books whose chapter pages say only "2" over the title: the document's outline names
+        // the chapters ("2 General properties of schemes"); failing that, a page that opens with
+        // the bare number N and has a section N.1 on it, in order.
+        if chapters.isEmpty, outline.count >= 3 { chapters = outline.sorted { $0.firstPage < $1.firstPage } }
+        if chapters.isEmpty {
+            var found: [(id: String, title: String, firstPage: Int)] = []
+            for (i, page) in texts.enumerated() {
+                let ls = lines(page)
+                guard let first = ls.first?.trimmingCharacters(in: .whitespaces), let n = Int(first), n >= 1, n <= 40,
+                      n == (found.last.flatMap { Int($0.id) } ?? 0) + 1,
+                      ls.dropFirst().contains(where: { $0.hasPrefix("\(n).1 ") || $0.hasPrefix("\(n).1. ") }) else { continue }
+                found.append(("\(n)", ls.count > 1 ? ls[1] : "", i))
+            }
+            if found.count >= 3 { chapters = found }
         }
         var back: Int?
         if let last = chapters.last {
@@ -561,7 +576,15 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
         }
         let ns: RefNS = t.exercise ? .exercise : (t.keyword ? .statement : bareNS)
         if !t.keyword, !t.exercise, ambiguousBare.contains(t.number) { return .refused("equation or statement") }
-        let found = targets[RefKey(scope: scope, ns: ns, number: t.number)] ?? []
+        var number = t.number
+        var found = targets[RefKey(scope: scope, ns: ns, number: number)] ?? []
+        // Chapters numbered 1, 2, … and items 2.5 within them: "3.2.5" is chapter 3's 2.5
+        // (when no 3.2.5 is stated here).
+        let parts = number.split(separator: ".").map(String.init)
+        if found.isEmpty, chapterRelative, t.chapter == nil, parts.count == 3, chapterIDs.contains(parts[0]), Int(parts[0]) != nil {
+            number = parts[1] + "." + parts[2]
+            found = targets[RefKey(scope: parts[0], ns: ns, number: number)] ?? []
+        }
         // A kind word names a statement, never a display.
         if found.count == 1, t.kind != nil, found[0].kind == "Display" { return .refused("kind mismatch") }
         if found.count == 1, let kind = t.kind {
@@ -581,25 +604,42 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
 
     // MARK: Building from a document
 
-    /// Whether this document needs it: a text layer, and few links of its own.
+    /// Whether there is text to read (scans have none). Links of the document's own do not
+    /// matter: many books link only their contents, and where a reference is a link the
+    /// reader follows the link instead.
     static func worthIndexing(_ doc: PDFDocument) -> Bool {
-        var chars = 0, links = 0
+        var chars = 0
         for i in 0..<min(40, doc.pageCount) { chars += doc.page(at: i)?.string?.count ?? 0 }
-        guard chars >= 2000 else { return false }
-        for i in 0..<doc.pageCount {
-            for a in doc.page(at: i)?.annotations ?? [] where a.type == "Link" {
-                if a.destination != nil || a.action is PDFActionGoTo { links += 1 }
-            }
-            if links >= 20 { return false }
-        }
-        return true
+        return chars >= 2000
+    }
+
+    /// The page a link inside the document leads to, if it does.
+    static func internalPage(of link: PDFAnnotation, in doc: PDFDocument) -> Int? {
+        guard link.type == "Link" else { return nil }
+        let d = link.destination ?? (link.action as? PDFActionGoTo)?.destination
+        guard let p = d?.page else { return nil }
+        let i = doc.index(for: p)
+        return i == NSNotFound ? nil : i
     }
 
     /// Builds the index for a document (call off the main thread, on its own PDFDocument).
     static func build(_ doc: PDFDocument) -> RefIndex? {
         guard worthIndexing(doc) else { return nil }
         let texts = (0..<doc.pageCount).map { doc.page(at: $0)?.string ?? "" }
-        return RefIndex(texts: texts) { p, range in
+        // Chapters from the outline: top-level entries "2 General properties of schemes", "Appendix A …".
+        var outline: [(id: String, title: String, firstPage: Int)] = []
+        if let root = doc.outlineRoot {
+            let entry = try! NSRegularExpression(pattern: #"^\s*(?:Chapter\s+|Appendix\s+)?(\d{1,2}|[IVX]{1,4}|[A-H])\.?\s+(\S.*)$"#)
+            for i in 0..<root.numberOfChildren {
+                guard let c = root.child(at: i), let label = c.label, let page = c.destination?.page else { continue }
+                let ns = label as NSString
+                guard let m = entry.firstMatch(in: label, range: NSRange(location: 0, length: ns.length)) else { continue }
+                let p = doc.index(for: page)
+                guard p != NSNotFound else { continue }
+                outline.append((ns.substring(with: m.range(at: 1)), ns.substring(with: m.range(at: 2)), p))
+            }
+        }
+        return RefIndex(texts: texts, outline: outline) { p, range in
             // At the margin, well apart from the text beside it.
             // Measured from the parentheses to the nearest ink, not to the space beside them: from the
             // bare number to that space is about the width of ")" whatever the layout.

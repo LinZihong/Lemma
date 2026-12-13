@@ -64,6 +64,26 @@ enum RefTest {
         }
         print(String(format: "tokens in %.2f s:", Date().timeIntervalSince(t1)), reasons.sorted { $0.value > $1.value })
 
+        // Where the document links a reference itself, its link is the answer: compare.
+        var agree = 0, disagree: [String] = []
+        for p in 0..<doc.pageCount {
+            guard let pg = doc.page(at: p), let text = pg.string else { continue }
+            let links = pg.annotations.compactMap { a -> (CGRect, Int)? in
+                RefIndex.internalPage(of: a, in: doc).map { (a.bounds, $0) }
+            }
+            guard !links.isEmpty else { continue }
+            for t in index.tokens(pageIndex: p, text: text) {
+                guard let target = t.target, let sel = pg.selection(for: t.range) else { continue }
+                let rects = sel.selectionsByLine().map { $0.bounds(for: pg) }
+                guard let link = links.first(where: { l in rects.contains { $0.intersects(l.0) } }) else { continue }
+                if link.1 == target.pageIndex { agree += 1 } else {
+                    disagree.append("p\(p + 1)\t\(t.text.replacingOccurrences(of: "\n", with: " "))\tlemma p\(target.pageIndex + 1)\tlink p\(link.1 + 1)")
+                }
+            }
+        }
+        print("against the document's own links: agree \(agree), disagree \(disagree.count)")
+        disagree.prefix(30).forEach { print("  DISAGREE", $0) }
+
         // LEMMA_REF_DUMP=<file>: every reference that would jump, with context, for review.
         if let out = ProcessInfo.processInfo.environment["LEMMA_REF_DUMP"] {
             var rows = ["page\ttoken\tcontext\ttarget_page\ttarget_kind\ttarget_line"]
@@ -181,11 +201,11 @@ enum RefTest {
                 let flashed = (r.highlightedSelections ?? []).count
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                     let shown = r.visiblePages.map { doc.index(for: $0) + 1 }
-                    print("after ⌘-click: pages shown \(shown), expected 194 among them: \(shown.contains(194)); flash \(flashed > 0); back \(backBefore) -> \(wc.trail.back.count) top \(wc.trail.back.last?.label ?? "-")")
+                    print("after ⌘-click: pages shown \(shown), expected 194 among them: \(shown.contains(194)); flash \(flashed > 0); back \(backBefore) -> \(wc.trail.back.count) top \(wc.trail.back.last?.label ?? "-"); contents \(wc.navigator.highlightedEntry ?? "-")")
                     wc.goBack(nil)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                         let shown = r.visiblePages.map { doc.index(for: $0) + 1 }
-                        print("after Back: pages shown \(shown), back at 260: \(shown.contains(260))")
+                        print("after Back: pages shown \(shown), back at 260: \(shown.contains(260)); contents \(wc.navigator.highlightedEntry ?? "-")")
                         // A plain click on the same reference does nothing special.
                         let plain = NSEvent.mouseEvent(with: .leftMouseDown, location: c, modifierFlags: [],
                                                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,

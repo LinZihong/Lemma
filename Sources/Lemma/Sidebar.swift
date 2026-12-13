@@ -96,6 +96,63 @@ final class NavigatorViewController: NSViewController, NSOutlineViewDataSource, 
         outlineView.reloadData()
         expandTopLevel()
         if mode == .outline && !hasOutline { show(.thumbnails) } else { show(mode) }
+        // The contents follow the reading: the section on screen is the one highlighted,
+        // after scrolling, a link, a reference, Back or Forward alike.
+        let nc = NotificationCenter.default
+        followers.forEach(nc.removeObserver)
+        followers = [nc.addObserver(forName: .PDFViewPageChanged, object: view, queue: .main) { [weak self] _ in self?.scheduleFollow() }]
+        if let clip = view.documentView?.enclosingScrollView?.contentView {
+            clip.postsBoundsChangedNotifications = true
+            followers.append(nc.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in self?.scheduleFollow() })
+        }
+        scheduleFollow()
+    }
+
+    private var followers: [NSObjectProtocol] = []
+    private var followPending = false
+
+    private func scheduleFollow() {
+        guard !followPending else { return }
+        followPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            self?.followPending = false
+            self?.followReading()
+        }
+    }
+
+    /// The highlighted contents entry (for tests).
+    var highlightedEntry: String? { (outlineView.item(atRow: outlineView.selectedRow) as? PDFOutline)?.label }
+
+    /// Highlights the last contents entry whose heading is above the upper third of the view.
+    func followReading() {
+        guard mode == .outline, !showingResults, let v = pdfView, let doc = v.document, let root = doc.outlineRoot else { return }
+        let r = v.clearRect
+        let probe = CGPoint(x: r.midX, y: v.isFlipped ? r.minY + r.height * 0.3 : r.maxY - r.height * 0.3)
+        guard let page = v.page(for: probe, nearest: true) else { return }
+        let here = doc.index(for: page)
+        let y = v.convert(probe, to: page).y
+        var best: PDFOutline?
+        func walk(_ o: PDFOutline) {
+            for i in 0..<o.numberOfChildren {
+                guard let c = o.child(at: i) else { continue }
+                if let d = c.destination ?? (c.action as? PDFActionGoTo)?.destination, let p = d.page {
+                    let at = doc.index(for: p)
+                    let top = d.point.y >= kPDFDestinationUnspecifiedValue - 1 ? CGFloat.greatestFiniteMagnitude : d.point.y
+                    if at < here || (at == here && top >= y) { best = c }
+                }
+                walk(c)
+            }
+        }
+        walk(root)
+        // The deepest entry that is showing (its section may be folded away).
+        var item = best
+        while let i = item, outlineView.row(forItem: i) < 0 { item = i.parent }
+        let row = item.map { outlineView.row(forItem: $0) } ?? -1
+        guard row >= 0 else { outlineView.deselectAll(nil); return }
+        if outlineView.selectedRow != row {
+            outlineView.selectRowIndexes([row], byExtendingSelection: false)
+            outlineView.scrollRowToVisible(row)
+        }
     }
 
     private var hasOutline: Bool { (pdfView?.document?.outlineRoot?.numberOfChildren ?? 0) > 0 }
@@ -129,6 +186,7 @@ final class NavigatorViewController: NSViewController, NSOutlineViewDataSource, 
             ])
         }
         if m == .thumbnails { pages.revealCurrent() }
+        if m == .outline { followReading() }
     }
 
     private func fill(_ v: NSView) {

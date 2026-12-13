@@ -121,6 +121,11 @@ final class ReaderView: PDFView {
 
     /// Where numbered items are stated, for books without links (built in the background).
     var refIndex: RefIndex? { didSet { refCache = [:]; hideRefUnderline() } }
+    /// The document's own links on a page that lead somewhere inside it.
+    private func ownLinks(on page: PDFPage) -> [CGRect] {
+        guard let doc = document else { return [] }
+        return page.annotations.filter { RefIndex.internalPage(of: $0, in: doc) != nil }.map(\.bounds)
+    }
     private var refCache: [Int: [(RefToken, [CGRect])]] = [:]
     private var refUnderline: RefUnderlineView?
     private var refHoverKey: String?
@@ -130,9 +135,11 @@ final class ReaderView: PDFView {
         guard let refIndex, let doc = document else { return [] }
         let i = doc.index(for: page)
         if let c = refCache[i] { return c }
+        // Where the document links a reference itself, its link is followed instead.
+        let links = ownLinks(on: page)
         let found = refIndex.tokens(pageIndex: i, text: page.string ?? "").filter { $0.target != nil }.map { t in
             (t, page.selection(for: t.range)?.selectionsByLine().map { $0.bounds(for: page) } ?? [])
-        }
+        }.filter { tok in !tok.1.contains { r in links.contains { $0.intersects(r) } } }
         refCache[i] = found
         return found
     }
