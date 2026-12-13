@@ -68,15 +68,20 @@ enum RefTest {
         var agree = 0, disagree: [String] = []
         for p in 0..<doc.pageCount {
             guard let pg = doc.page(at: p), let text = pg.string else { continue }
-            let links = pg.annotations.compactMap { a -> (CGRect, Int)? in
-                RefIndex.internalPage(of: a, in: doc).map { (a.bounds, $0) }
+            let links = pg.annotations.compactMap { a -> (CGRect, Int, CGFloat)? in
+                guard let to = RefIndex.internalPage(of: a, in: doc) else { return nil }
+                let d = a.destination ?? (a.action as? PDFActionGoTo)?.destination
+                return (a.bounds, to, d?.point.y ?? 10_000)
             }
             guard !links.isEmpty else { continue }
             for t in index.tokens(pageIndex: p, text: text) {
                 guard let target = t.target, let sel = pg.selection(for: t.range) else { continue }
                 let rects = sel.selectionsByLine().map { $0.bounds(for: pg) }
                 guard let link = links.first(where: { l in rects.contains { $0.intersects(l.0) } }) else { continue }
-                if link.1 == target.pageIndex { agree += 1 } else {
+                // An anchor at the foot of the page before is the same place (TeX puts it there when
+                // the statement starts a page).
+                let footBefore = link.1 == target.pageIndex - 1 && link.2 < 160
+                if link.1 == target.pageIndex || footBefore { agree += 1 } else {
                     disagree.append("p\(p + 1)\t\(t.text.replacingOccurrences(of: "\n", with: " "))\tlemma p\(target.pageIndex + 1)\tlink p\(link.1 + 1)")
                 }
             }
