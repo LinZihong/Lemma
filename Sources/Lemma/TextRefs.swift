@@ -41,6 +41,8 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
     let chapterRelative: Bool
     let bareNS: RefNS
     let targets: [RefKey: [RefTarget]]
+    /// Items whose label names its chapter ("Proposition II.3."), by that chapter whatever chapters were found.
+    let explicitTargets: [RefKey: [RefTarget]]
     let labelRanges: [Int: [NSRange]]
     /// Equation labels that are targets, per page: "(5.1)" there is the label itself, not a reference.
     let equationRanges: [Int: [NSRange]]
@@ -48,6 +50,18 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
     let kindChecked: Bool
     /// Bare numbers that are both a located equation and a statement in a one-counter document.
     let ambiguousBare: Set<String>
+    /// Theorems, lemmas, propositions… numbered apart (Matsumura: "Lemma 22.2" is §22's second
+    /// lemma, not Theorem 22.2): a kind word must name its target's very kind. Set once, by `build`.
+    private(set) var exactKinds = false
+
+    /// "thm." → "theorem", "Lemmas" → "lemma": the kind a word names, for comparing.
+    static func kindRoot(_ k: String) -> String {
+        let l = k.lowercased()
+        for (p, r) in [("thm", "theorem"), ("theo", "theorem"), ("prop", "proposition"), ("lem", "lemma"), ("cor", "corollary")] where l.hasPrefix(p) {
+            return r
+        }
+        return l
+    }
     private let chapterIDs: Set<String>
 
     var statementCount: Int { targets.values.reduce(0) { $0 + $1.filter { $0.key.ns == .statement }.count } }
@@ -61,7 +75,13 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
     private static let contentsHead = re(#"^\s*(Table of )?Contents\b"#)
     private static let backHead = re(#"^(Bibliography|References|Index|Results from Algebra|Index of Notation|List of Symbols)\s*$"#)
     private static let kinds = "Theorem|Proposition-Definition|Proposition|Lemma|Corollary|Examples?|Remarks?|Notation|Caution|Conjecture|Claim|Definition|Exercise|Problem|Fact|Construction|Question|THEOREM|PROPOSITION|LEMMA|COROLLARY|REMARK|EXAMPLE|DEFINITION"
-    private static let label = re(#"(?m)^[ \t]*("# + kinds + #")[ \t]+([0-9lIO]{1,2}(?:[ \t]?\.[ \t]?[0-9lIO]{1,2}){1,3}(?:\.?[A-Z])?)(?![\d.]*\d)(?=[ \t]*(?:\.(?=\s|$)|\(|:|$|[ \t][A-Z]))"#)
+    private static let label = re(#"(?m)^[ \t]*("# + kinds + #")[ \t]+([0-9lIO]{1,2}(?:[ \t]?\.[ \t]?[0-9lIO]{1,2}){1,3}(?:\.?[A-Z])?)(?![\d.]*\d)(?=[ \t]*(?:\.(?=\s|$)|:|$)|[ \t]+(?:[A-Z]|\([ \t]?(?!(?:[a-h]|i{1,3}|iv|vi{0,3}|ix|x)\))(?:[A-Z\[]|[a-z]{2,})|\(?(?:i|a|1)\)[ \t]+[A-Z]))"#)
+    /// "Proposition II.3.", "Theorem IV.13 (Castelnuovo).": the chapter in the label itself (Beauville).
+    private static let labelRoman = re(#"(?m)^[ \t]*("# + kinds + #")[ \t]+([IVX]{1,5})\.[ \t]?(\d{1,3}(?:\.\d{1,3})?)(?![\d.]*\d)(?=[ \t]*(?:\.(?=\s|$)|:|$)|[ \t]+(?:[A-Z]|\([ \t]?(?!(?:[a-h]|i{1,3}|iv|vi{0,3}|ix|x)\))(?:[A-Z\[]|[a-z]{2,})|\(?(?:i|a|1)\)[ \t]+[A-Z]))"#)
+    /// "VI.15", "Theorem IV.13", "III.11(ii)", "(VIII.11.5a)": a chapter in Roman numerals and its item.
+    private static let romanRef = re(#"(?<![A-Za-z.\-])(?:\b((?i:Theorems?|Propositions?|Lemmas?|Corollar(?:y|ies)|Examples?|Remarks?|Exercises?|Definitions?|Thm\.|Prop\.|Cor\.|Lem\.))[ \t]+)?\b([IVX]{1,5}|Il|Ill)\.[ \t]?(\d{1,3}(?:\.\d{1,3}){0,2})([a-d])?(?![\d.]*\d)(?![A-Za-z])"#)
+    /// Not a reference to a chapter's item: "Figure II.3", "Part II.1", "SGA IV.3", "p. II.4".
+    private static let romanRefBefore = re(#"(?:Fig(?:ure)?s?\.?|Tables?|Parts?|Vol\.?|pp?\.|EGA|SGA|Chap(?:ter)?\.?|Sections?|§)\s*$"#)
     /// "(1.1) Lemma.", "(4.2) Porteous' Formula.": the number first, in parentheses (ACGH and other older books).
     private static let labelFirst = re(#"(?m)^[ \t]*\([ \t]?([0-9lIO]{1,2}[ \t]?\.[ \t]?[0-9lIO]{1,2})[ \t]?\)[ \t]+((?:[A-Z][\w'’\-]*[ \t]+){0,3}(?:"# + kinds + #"|Formula|Principle|Criterion|Inequality|Hypothesis))(?:\.(?=\s|$)|[ \t]*\([A-Z][^()\n]{0,40}\)\.?(?=\s|$))"#)
     /// In such books displays share the counter: "(2.1)" at the start of a line, the formula set apart from it.
@@ -73,6 +93,8 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
     /// "… of Chapter II" after a reference (or a list of them) names its chapter.
     private static let chapterAfter = re(#"^\s*(?:of|in)\s+(?:Chapter|Appendix)\s+([IVX]{1,4}|Il|Ill|[A-H]|\d{1,2})\b"#)
     private static let groupChapterAfter = re(#"^(?:\s*(?:,|and|or|, and)\s*\([^()\n]{1,40}\))*\s*(?:of|in)\s+(?:Chapter|Appendix)\s+([IVX]{1,4}|Il|Ill|[A-H]|\d{1,2})\b"#)
+    /// "(Section 6.4, formula (4.12))", "Chapter IV, (2.1)": the chapter is named just before.
+    private static let chapterBefore = re(#"(?:Section|Sect\.|§)\s*(\d{1,2})\.\d{1,2}[,;]?\s*(?:formula|equation|eq\.|display)?\s*\(?\s*$|Chapter\s+([IVX]{1,4}|\d{1,2})[,;]?\s*(?:formula|equation|\(cf\.|\(see|cf\.|see)?\s*\(?\s*$"#)
     private static let groupCitedAfter = re(#"^\s*(?:of|in)\s+(?:\[|[A-Z][A-Za-z\-]+\s*\[)"#)
     private static let exerciseHead = re(#"(?mi)^[ \t]*(exercises|problems)(?:[ \t]+for[ \t]+§[ \t]*[\d.]+)?[ \t]*\.?[ \t]*$"#)
     private static let exerciseItem = re(#"(?m)^[ \t]*\*?[ \t]*([0-9lIO]{1,2}(?:[ \t]?\.[ \t]?[0-9lIO]{1,2}){1,2})(?![0-9lIO])\.?(?=[ \t])"#)
@@ -89,15 +111,16 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
                                    "III": "III", "Ill": "III", "I I I": "III", "IV": "IV", "V": "V"]
     private static let seg = #"[0-9lIO](?: ?[0-9lIO])?"#
     static let num = #"\d(?: ?\d)?[ \t]?\.[ \t]?"# + seg + #"(?:[ \t]?\.[ \t]?"# + seg + #")?(?:\.?[A-D])?"#
-    private static let atom = re(#"(?:App\.\s*(?<app>[ABC])\s*,\s*)?(?:(?<rom>"# + roman + #")\s*,\s*|(?<romd>III|II|IV)\.\s*)?(?:(?<ex>E[x~])\.?\s*)?(?<num>"# + num + #")(?<sub> ?[a-h£](?:,[a-h])*)?(?!\w)"#)
+    private static let atom = re(#"(?:App\.\s*(?<app>[ABC])\s*,\s*)?(?:(?<rom>"# + roman + #")\s*,\s*|(?<romd>[IVX]{1,5}|Ill|Il)\.\s?)?(?:(?<ex>E[x~])\.?\s*)?(?<num>"# + num + #")(?<sub> ?[a-h£](?:,[a-h])*)?(?!\w)"#)
     private static let group = re(#"[({]([^(){}\[\]\n]{1,160}(?:\n[^(){}\[\]\n]{1,160})?)([)}\]])"#)
     private static let hasDecimal = re(#"\d[ \t]?\.[ \t]?[\dlIO]"#)
     private static let tripleCite = re(#"^\s*\d{1,3}\s*,\s*(?:"# + roman + #")\s*,"#)
     private static let citeOpen = re(#"\[\s*(?:\d{1,3}|EGA|SGA|[A-Z][A-Za-z]{0,6}\d{0,4})\s*[,\]]"#)
     private static let fillers = re(#"\b(cf|see|See|also|proof|of|by|and|or|e\.g|i\.e)\b\.?|[,;~\-\s.]|§\s*\d+"#)
-    private static let keyword = re(#"(?i)\b(Theorems?|Propositions?|Lemmas?|Corollar(?:y|ies)|Examples?|Remarks?|Exercises?|Thm\.|Prop\.|Cor\.|Lem\.)(?:[ \t]+|[ \t]*\n[ \t]*(?=\())(\([ \t]?)?("# + num + #")(?![A-Za-z])([ \t]?\))?((?:\s*(?:,|and|or|et)\s+\(?(?:"# + num + #")\)?)*)"#)
+    private static let keyword = re(#"(?i)\b(Theorems?|Propositions?|Lemmas?|Corollar(?:y|ies)|Examples?|Remarks?|Exercises?|Definitions?|Conjectures?|Constructions?|Notations?|Problems?|Algorithms?|Applications?|Thm\.|Prop\.|Cor\.|Lem\.|Def\.|Defn\.)(?:[ \t]+|[ \t]*\n[ \t]*)(\([ \t]?)?("# + num + #")(?![A-Za-z])([ \t]?\))?(?:\((?:[a-z]{1,4}|[ivx]{1,5})\))?((?:\s*(?:,|and|or|et)\s+\(?(?:"# + num + #")\)?(?:\((?:[a-z]{1,4}|[ivx]{1,5})\))?)*)"#)
     private static let numOnly = re(num)
-    private static let citedAfter = re(#"^\s*(of|in)\s*[\[A-Z]"#)
+    /// "Theorem 3.1 of [30]", "… in Hartshorne": another work. ("definition (2.0.1) of Pn" is not.)
+    private static let citedAfter = re(#"^\s*(of|in)\s*(?:\[|(?!(?:Section|Chapter|Appendix|Part|Lemma|Theorem|Proposition|Corollary|Remark|Example|Exercise|Definition)\b)[A-Z][a-z]{2,})"#)
 
     // MARK: Normalizing
 
@@ -185,14 +208,21 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
         // Definitions: theorem-like labels at the start of a line, exercises in their blocks,
         // bare numbered paragraphs, in reading order.
         enum Event { case label(String, String, Bool, NSRange), exHead, item(String, NSRange), para(String, NSRange),
-                         display(String, NSRange, Bool), letterItem(String, Int, NSRange) }
+                         display(String, NSRange, Bool), romanLabel(String, String, String, NSRange), letterItem(String, Int, NSRange) }
         // Books that put the number first, "(1.1) Lemma.", count displays with statements.
-        var firstCount = 0, plainCount = 0
+        var firstCount = 0, plainCount = 0, strongCount = 0
         for p in bodyPages {
-            let whole = NSRange(location: 0, length: (texts[p] as NSString).length)
+            let ns = texts[p] as NSString
+            let whole = NSRange(location: 0, length: ns.length)
             firstCount += Self.labelFirst.numberOfMatches(in: texts[p], range: whole)
-            plainCount += Self.label.numberOfMatches(in: texts[p], range: whole)
+            for m in Self.label.matches(in: texts[p], range: whole) {
+                plainCount += 1
+                let after = m.range(at: 2).location + m.range(at: 2).length
+                if after < ns.length, let c = UnicodeScalar(ns.character(at: after)), ".:".unicodeScalars.contains(c) { strongCount += 1 }
+            }
         }
+        // Books that put no full stop after a label's number (Huybrechts: "Remark 3.1.14 A different proof").
+        let weakStyle = plainCount >= 20 && strongCount * 4 < plainCount
         let numberFirst = firstCount >= 5 && firstCount >= plainCount
         var events: [(page: Int, at: Int, event: Event)] = []
         for p in bodyPages {
@@ -219,6 +249,11 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
                     events.append((p, m.range.location, .display(s.substring(with: r), r, strong)))
                 }
             }
+            for m in Self.labelRoman.matches(in: texts[p], range: whole) {
+                let kind = s.substring(with: m.range(at: 1)), rom = s.substring(with: m.range(at: 2))
+                let range = NSRange(location: m.range(at: 1).location, length: m.range(at: 3).location + m.range(at: 3).length - m.range(at: 1).location)
+                events.append((p, m.range.location, .romanLabel(kind, Self.romanMap[rom] ?? rom, s.substring(with: m.range(at: 3)), range)))
+            }
             for m in Self.letterItem.matches(in: texts[p], range: whole) {
                 events.append((p, m.range.location, .letterItem(s.substring(with: m.range(at: 1)), Int(Self.normalize(s.substring(with: m.range(at: 2)))) ?? 0,
                                                                  NSRange(location: m.range(at: 1).location, length: m.range(at: 2).location + m.range(at: 2).length - m.range(at: 1).location))))
@@ -231,8 +266,8 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
                 let after = s.substring(with: NSRange(location: afterStart, length: min(3, s.length - afterStart)))
                     .trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
                 let strong = after.first.map { ".(:".contains($0) } ?? false
-                var ok = strong
-                if !strong {
+                var ok = strong || weakStyle
+                if !ok {
                     // A weak label ("Lemma 3.2 If…") only where a statement can start.
                     let lineStart = s.lineRange(for: NSRange(location: m.range(at: 1).location, length: 0)).location
                     let lineNo = s.substring(to: lineStart).components(separatedBy: "\n").count - 1
@@ -266,7 +301,8 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
         struct Cand { let scope: String?; let ns: RefNS; let num: String; let kind: String; let page: Int; let range: NSRange }
         var cands: [Cand] = []
         var inExercises = false, prevChapter: String?? = .none
-        var exSection: Int?, exLast = 0
+        var exSection: String?, exLast = 0
+        var romanCands: [Cand] = []
         var paraLast: [String: Int] = [:], letterLast: [String: Int] = [:], lastItem: [String: (Int, Int)] = [:]
         for e in events {
             let ch = pageChapter[e.page]
@@ -283,7 +319,8 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
             case let .item(num, range):
                 guard inExercises else { continue }
                 let parts = num.split(separator: ".")
-                guard parts.count == 2, let s = Int(parts[0]), let k = Int(parts[1]) else { continue }
+                guard parts.count >= 2, let k = Int(parts.last!) else { continue }
+                let s = parts.dropLast().joined(separator: ".")
                 if let sec = exSection {
                     if s == sec && exLast < k && k <= exLast + 2 {
                         exLast = k
@@ -302,6 +339,11 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
                 }
                 if let v = Self.twoLevel(num) { lastItem[ch ?? "-"] = v }
                 cands.append(Cand(scope: ch, ns: .statement, num: num, kind: "Display", page: e.page, range: range))
+            case let .romanLabel(kind, rom, num, range):
+                inExercises = false
+                let lower = kind.lowercased()
+                let ns: RefNS = (lower.hasPrefix("exercise") || lower.hasPrefix("problem")) ? .exercise : .statement
+                romanCands.append(Cand(scope: rom, ns: ns, num: num, kind: kind, page: e.page, range: range))
             case let .letterItem(letter, k, range):
                 guard inExercises else { continue }
                 let key = "\(ch ?? "-")/\(letter)"
@@ -422,6 +464,16 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
         self.chapterRelative = chapterRelative
         self.bareNS = bareNS
         self.targets = targets
+        // A handful at least, so stray OCR does not count.
+        var explicitTargets: [RefKey: [RefTarget]] = [:]
+        if romanCands.count >= 3 {
+            for c in romanCands {
+                let key = RefKey(scope: c.scope, ns: c.ns, number: c.num)
+                explicitTargets[key, default: []].append(RefTarget(key: key, kind: c.kind, pageIndex: c.page, labelRange: c.range))
+                labelRanges[c.page, default: []].append(c.range)
+            }
+        }
+        self.explicitTargets = explicitTargets
         self.labelRanges = labelRanges
         self.equationRanges = equationRanges
         self.kindChecked = separateKinds
@@ -441,6 +493,7 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
         let keyword: Bool
         let selfDefinition: Bool
         let kind: String?   // the kind word, for references that have one
+        var roman = false   // "VI.15": the chapter is in the reference
     }
 
     /// Whether `pos` lies inside a citation bracket opened on this line or the one before.
@@ -464,6 +517,16 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
         var parsed: [Parsed] = []
         let labels = labelRanges[p] ?? []
         let equationLabels = (equationRanges[p] ?? []) + labels
+        /// "Section 6.4, formula" or "Chapter IV," right before `start`: that chapter.
+        func chapterBefore(_ start: Int) -> String? {
+            guard chapterRelative else { return nil }
+            let from = max(0, start - 50)
+            let before = s.substring(with: NSRange(location: from, length: start - from)) as NSString
+            guard let m = Self.chapterBefore.firstMatch(in: before as String, range: NSRange(location: 0, length: before.length)) else { return nil }
+            let r = m.range(at: 1).location != NSNotFound ? m.range(at: 1) : m.range(at: 2)
+            let id = before.substring(with: r)
+            return Self.romanMap[id] ?? id
+        }
         /// "… of Chapter II" right after `end`: that chapter, as an id.
         func chapterAfter(_ end: Int, _ r: NSRegularExpression) -> String? {
             let after = s.substring(with: NSRange(location: end, length: min(160, s.length - end)))
@@ -482,7 +545,7 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
                 || Self.inCitation(s, g.range.location)
                 || Self.groupCitedAfter.firstMatch(in: s.substring(with: NSRange(location: g.range.location + g.range.length, length: min(30, s.length - g.range.location - g.range.length))),
                                                    range: NSRange(location: 0, length: min(30, s.length - g.range.location - g.range.length))) != nil
-            let named = chapterAfter(g.range.location + g.range.length, Self.groupChapterAfter)
+            let named = chapterAfter(g.range.location + g.range.length, Self.groupChapterAfter) ?? chapterBefore(g.range.location)
             let bodyNS = body as NSString
             let atoms = Self.atom.matches(in: body, range: NSRange(location: 0, length: bodyNS.length))
             // Everything in the brackets must be understood, or none of it is used.
@@ -525,14 +588,17 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
             let used = NSRange(location: m.range.location, length: ranges.last!.location + ranges.last!.length - m.range.location)
             var end = used.location + used.length
             if opened, end < s.length, s.character(at: end) == 0x29 { end += 1 }
-            let named = chapterAfter(end, Self.chapterAfter)
+            let named = chapterAfter(end, Self.chapterAfter) ?? chapterBefore(m.range.location)
             let after = s.substring(with: NSRange(location: end, length: min(12, s.length - end)))
             let cited = named == nil && Self.citedAfter.firstMatch(in: after, range: NSRange(location: 0, length: (after as NSString).length)) != nil
                 || Self.inCitation(s, m.range.location)
             let isSelf = labels.contains { NSIntersectionRange($0, used).length > 0 }
-            if opened { keywordParens += ranges }
-            // "the example (5.4.3)" describes what is there; "Example (5.4.3)" names its kind.
+            // "the example (5.4.3)", "the initial value problem (9.20)": an ordinary noun before a
+            // number in brackets, read as the brackets alone (in Lee an equation, in Hartshorne a statement).
+            // A lowercase theorem, lemma, proposition or corollary still says "a statement".
             let descriptive = opened && Character(UnicodeScalar(s.character(at: m.range(at: 1).location)) ?? " ").isLowercase
+            if descriptive, Self.family(kind) != "theorem" || ["conjecture", "construction", "notation", "algorithm", "application"].contains(where: kind.hasPrefix) { continue }
+            if opened { keywordParens += ranges }
             for (k, r) in ranges.enumerated() {
                 let num = k == 0 ? s.substring(with: m.range(at: 3)) : s.substring(with: r)
                 parsed.append(Parsed(range: r, chapter: named, exercise: exercise, number: Self.normalize(num),
@@ -555,6 +621,31 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
                                      unparsed: false, keyword: true, selfDefinition: false, kind: "exercise"))
             }
         }
+        // "VI.15", "Theorem IV.13" outside brackets (inside them the brackets were read above).
+        if !explicitTargets.isEmpty || chapterIDs.contains(where: { $0.allSatisfy { "IVX".contains($0) } }) {
+            let taken = parsed.map(\.range)
+            for m in Self.romanRef.matches(in: text, range: whole) {
+                let numRange = NSRange(location: m.range(at: 2).location, length: m.range.location + m.range.length - m.range(at: 2).location)
+                guard !taken.contains(where: { NSIntersectionRange($0, numRange).length > 0 }) else { continue }
+                // "V.2. Démonstration …" at the start of a line is a heading, not a reference.
+                let lineStart = s.lineRange(for: NSRange(location: m.range.location, length: 0)).location
+                let lead = s.substring(with: NSRange(location: lineStart, length: m.range.location - lineStart))
+                let end = m.range.location + m.range.length
+                if lead.trimmingCharacters(in: .whitespaces).isEmpty, end < s.length, s.character(at: end) == 0x2E { continue }
+                let from = max(0, m.range.location - 12)
+                let before = s.substring(with: NSRange(location: from, length: m.range.location - from))
+                guard Self.romanRefBefore.firstMatch(in: before, range: NSRange(location: 0, length: (before as NSString).length)) == nil else { continue }
+                let rom = s.substring(with: m.range(at: 2))
+                let kind = m.range(at: 1).location != NSNotFound ? s.substring(with: m.range(at: 1)) : nil
+                var number = s.substring(with: m.range(at: 3)).replacingOccurrences(of: " ", with: "")
+                if m.range(at: 4).location != NSNotFound { number += s.substring(with: m.range(at: 4)) }
+                var t = Parsed(range: m.range, chapter: Self.romanMap[rom] ?? rom, exercise: kind?.lowercased().hasPrefix("exercise") ?? false,
+                               number: number, external: Self.inCitation(s, m.range.location), unparsed: false, keyword: kind != nil,
+                               selfDefinition: labels.contains { NSIntersectionRange($0, m.range).length > 0 }, kind: kind?.lowercased())
+                t.roman = true
+                parsed.append(t)
+            }
+        }
         return parsed.map { t in
             RefToken(pageIndex: p, range: t.range, text: s.substring(with: t.range), resolution: resolve(t, page: p))
         }
@@ -564,6 +655,23 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
         if t.selfDefinition { return .selfDefinition }
         if t.external { return .refused("citation") }
         if t.unparsed { return .refused("unparsed") }
+        // An item whose label names its chapter ("Proposition II.3"), referred to with that chapter.
+        if let c = t.chapter, !explicitTargets.isEmpty {
+            let ns: RefNS = t.exercise ? .exercise : .statement
+            var found = explicitTargets[RefKey(scope: c, ns: ns, number: t.number)] ?? []
+            if found.isEmpty, let last = t.number.last, last.isLowercase {
+                found = explicitTargets[RefKey(scope: c, ns: ns, number: String(t.number.dropLast()))] ?? []
+            }
+            if found.count == 1 {
+                if let kind = t.kind, Self.family(kind) != Self.family(found[0].kind), Self.family(kind) == "example" || kindChecked {
+                    return .refused("kind mismatch")
+                }
+                return .target(found[0])
+            }
+            if found.count > 1 { return .refused("ambiguous") }
+        }
+        // "VI.15" with no such labelled item: only a chapter found in the book can tell.
+        if t.roman, !(chapterRelative && chapterIDs.contains(t.chapter ?? "")) { return .refused("not found") }
         let scope: String?
         if chapterRelative {
             guard let s = t.chapter ?? pageChapter[p] else { return .refused("no chapter here") }
@@ -576,17 +684,26 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
         }
         let ns: RefNS = t.exercise ? .exercise : (t.keyword ? .statement : bareNS)
         if !t.keyword, !t.exercise, ambiguousBare.contains(t.number) { return .refused("equation or statement") }
-        var number = t.number
-        var found = targets[RefKey(scope: scope, ns: ns, number: number)] ?? []
-        // Chapters numbered 1, 2, … and items 2.5 within them: "3.2.5" is chapter 3's 2.5
-        // (when no 3.2.5 is stated here).
-        let parts = number.split(separator: ".").map(String.init)
-        if found.isEmpty, chapterRelative, t.chapter == nil, parts.count == 3, chapterIDs.contains(parts[0]), Int(parts[0]) != nil {
-            number = parts[1] + "." + parts[2]
-            found = targets[RefKey(scope: parts[0], ns: ns, number: number)] ?? []
+        // Literally, then as chapter c's s.k for "c.s.k" in books numbered per chapter (Qing Liu:
+        // "3.2.5" is chapter 3's 2.5 when no 3.2.5 is stated here); "5.12c" is part (c) of 5.12.
+        func lookup(_ n: String) -> [RefTarget] {
+            let here = targets[RefKey(scope: scope, ns: ns, number: n)] ?? []
+            if !here.isEmpty { return here }
+            let parts = n.split(separator: ".").map(String.init)
+            if chapterRelative, t.chapter == nil, parts.count == 3, chapterIDs.contains(parts[0]), Int(parts[0]) != nil {
+                return targets[RefKey(scope: parts[0], ns: ns, number: parts[1] + "." + parts[2])] ?? []
+            }
+            return []
+        }
+        var found = lookup(t.number)
+        if found.isEmpty, let last = t.number.last, last.isLowercase, t.number.dropLast().last?.isNumber == true {
+            found = lookup(String(t.number.dropLast()))
         }
         // A kind word names a statement, never a display.
         if found.count == 1, t.kind != nil, found[0].kind == "Display" { return .refused("kind mismatch") }
+        if found.count == 1, let kind = t.kind, exactKinds, Self.kindRoot(kind) != Self.kindRoot(found[0].kind), found[0].kind != "Paragraph" {
+            return .refused("kind mismatch")
+        }
         if found.count == 1, let kind = t.kind {
             // "Example 3.1.5" that is a theorem, "Remark 1.1" that is a definition: not what was meant.
             let want = Self.family(kind), have = Self.family(found[0].kind)
@@ -639,7 +756,7 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
                 outline.append((ns.substring(with: m.range(at: 1)), ns.substring(with: m.range(at: 2)), p))
             }
         }
-        return RefIndex(texts: texts, outline: outline) { p, range in
+        let index = RefIndex(texts: texts, outline: outline) { p, range in
             // At the margin, well apart from the text beside it.
             // Measured from the parentheses to the nearest ink, not to the space beside them: from the
             // bare number to that space is about the width of ")" whatever the layout.
@@ -661,5 +778,19 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
             if let a = extent(after) { return a.minX - label.maxX >= 12 }
             return false
         }
+        // Do kind words name other kinds often (Lemma 22.2 → Theorem 22.2)? Then kinds are counted apart.
+        var named = 0, other = 0
+        let family: Set<String> = ["theorem", "proposition", "lemma", "corollary"]
+        for (p, text) in texts.enumerated() {
+            for t in index.tokens(pageIndex: p, text: text) {
+                guard let target = t.target, let word = t.text.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "(" }).first else { continue }
+                let a = kindRoot(String(word)), b = kindRoot(target.kind)
+                guard family.contains(a), family.contains(b), word.first?.isUppercase == true else { continue }
+                named += 1
+                if a != b { other += 1 }
+            }
+        }
+        index.exactKinds = other >= 5 && other * 5 >= named
+        return index
     }
 }
