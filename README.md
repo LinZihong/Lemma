@@ -38,7 +38,7 @@ Math is typeset by [MathJax](https://www.mathjax.org) 3.2.2 running inside JavaS
 ## Building
 
 ```sh
-./build.sh            # → build/Lemma.app (Apple silicon, macOS 26+, ad-hoc signed)
+./build.sh            # → build.noindex/Lemma.app (Apple silicon, macOS 26+, ad-hoc signed; ".noindex" keeps this copy out of Spotlight)
 ```
 
 `Resources/lemma-mathjax.js` is generated from `mathjax/entry.js` by `mathjax/build-mathjax.sh`. Only rebuilding it needs node.
