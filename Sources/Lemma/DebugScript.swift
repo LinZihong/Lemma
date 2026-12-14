@@ -7,6 +7,18 @@ import QuartzCore
 enum SelfTest {
     private static var activity: NSObjectProtocol?
     static func startIfRequested() {
+        // LEMMA_SHOW_REFERENCES=1: View ▸ Detected References opened, once, for each window as it opens.
+        if ProcessInfo.processInfo.environment["LEMMA_SHOW_REFERENCES"] != nil {
+            var done = Set<ObjectIdentifier>()
+            func turnOn() {
+                for w in NSApp.windows {
+                    guard let wc = w.windowController as? DocumentWindowController, done.insert(ObjectIdentifier(wc)).inserted else { continue }
+                    wc.reader.showReferenceList()
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: turnOn)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: turnOn)
+        }
         guard let dir = ProcessInfo.processInfo.environment["LEMMA_SELFTEST"] else { return }
         setvbuf(stdout, nil, _IOLBF, 0)
         // Keep timers honest while running in the background (no App Nap).

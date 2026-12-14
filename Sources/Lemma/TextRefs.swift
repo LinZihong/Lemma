@@ -70,6 +70,9 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
     private(set) var dashTargets: [String: RefTarget] = [:]
     /// Bibliography entries ("[Har77] R. Hartshorne…", "[1] …") by key, for citations. Set once, by `build`.
     private(set) var citeTargets: [String: RefTarget] = [:]
+    /// Where printed page numbers and sections came from, for View ▸ Show Detected References.
+    private(set) var pagesSource = "none"
+    private(set) var sectionsSource = "none"
     /// Printed page numbers ("45", "ix") and the page each is printed on. Set once, by `build`.
     private(set) var printedPages: [String: Int] = [:]
     /// Page numbers on contents and index pages, and the contents' titles beside them, found by
@@ -1104,12 +1107,14 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
                 for q in e.start..<max(e.start, end) { topOfPage[q] = e.top }
             }
             index.sectionTargets = sections
+            if !sections.isEmpty { index.sectionsSource = "the outline" }
             index.topOfPage = topOfPage
             index.topOfChapter = chapterTops
         }
         index.citeTargets = bibliography(texts)
         index.dashTargets = dashLabels(texts)
         index.printedPages = printedPageNumbers(doc, texts: texts)
+        index.pagesSource = index.printedPages.isEmpty ? "none" : hasOwnPageLabels(doc) ? "the page labels" : "the page headers"
         index.listingTokens = listingTokens(doc, texts: texts, printed: index.printedPages)
         if index.sectionTargets.isEmpty { index.sectionsFromContents(texts) }
         return index
@@ -1189,6 +1194,7 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
             for q in e.start..<max(e.start, end) { topOfPage[q] = e.top }
         }
         sectionTargets = sections
+        sectionsSource = "the printed contents"
         self.topOfPage = topOfPage
         topOfChapter = chapterTops
     }
@@ -1252,10 +1258,15 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
     /// Printed page numbers and the page each is on: from the document's page labels when it has
     /// its own ("i", "ii", …, "1", "2"), otherwise read from the numbers at the top or bottom of
     /// its pages. Empty when neither tells.
+    /// Whether the document labels its pages itself ("i", "ii", …, "1"), not just 1, 2, 3.
+    static func hasOwnPageLabels(_ doc: PDFDocument) -> Bool {
+        (0..<doc.pageCount).contains { i in doc.page(at: i)?.label.map { $0 != "\(i + 1)" } ?? false }
+    }
+
     static func printedPageNumbers(_ doc: PDFDocument, texts: [String]) -> [String: Int] {
         let n = doc.pageCount
         let labels = (0..<n).map { doc.page(at: $0)?.label }
-        if labels.enumerated().contains(where: { $0.element != nil && $0.element != "\($0.offset + 1)" }) {
+        if hasOwnPageLabels(doc) {
             var map: [String: Int] = [:], twice = Set<String>()
             for (i, l) in labels.enumerated() {
                 guard let l = l?.trimmingCharacters(in: .whitespaces).lowercased(), !l.isEmpty else { continue }
