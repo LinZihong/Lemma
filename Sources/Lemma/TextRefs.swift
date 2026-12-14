@@ -19,6 +19,12 @@ struct RefTarget {
     let kind: String
     let pageIndex: Int
     let labelRange: NSRange   // in page.string
+    /// A printed page ("p. 45", a page number in the contents): the top of that page, no label.
+    var isPage: Bool { kind == "Page" }
+    static func page(_ printed: String, at index: Int) -> RefTarget {
+        RefTarget(key: RefKey(scope: nil, ns: .statement, number: printed), kind: "Page", pageIndex: index,
+                  labelRange: NSRange(location: 0, length: 0))
+    }
 }
 
 enum RefResolution {
@@ -59,6 +65,11 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
     private(set) var topOfPage: [Int] = []
     /// The outline's top-level entry for a chapter id ("II" for "Chapter II. Schemes").
     private(set) var topOfChapter: [String: Int] = [:]
+    /// Printed page numbers ("45", "ix") and the page each is printed on. Set once, by `build`.
+    private(set) var printedPages: [String: Int] = [:]
+    /// Page numbers on contents and index pages, and the contents' titles beside them, found by
+    /// where they stand on the page. Set once, by `build`.
+    private(set) var listingTokens: [Int: [RefToken]] = [:]
     /// "(II, §6)", "(1, §1)": the chapter just before a section sign.
     private static let chapterComma = re(#"[(\[{][ \t]*("# + roman + #"|[IVX]{1,5}|\d{1,2})[ \t]*,[ \t]*$"#)
 
@@ -137,6 +148,12 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
     private static let keyword = re(#"(?i)\b(Theorems?|Propositions?|Lemmas?|Corollar(?:y|ies)|Examples?|Remarks?|Exercises?|Definitions?|Conjectures?|Constructions?|Notations?|Problems?|Algorithms?|Applications?|Thm\.|Prop\.|Cor\.|Lem\.|Def\.|Defn\.)(?:[ \t]+|[ \t]*\n[ \t]*|(?=\d))(\([ \t]?)?("# + num + #")(?![A-Za-z])([ \t]?\))?(?:\((?:[a-z]{1,4}|[ivx]{1,5})\))?((?:\s*(?:,|and|or|et)\s+\(?(?:"# + num + #")\)?(?:\((?:[a-z]{1,4}|[ivx]{1,5})\))?)*)"#)
     private static let numOnly = re(num)
     /// "Theorem 3.1 of [30]", "… in Hartshorne": another work. ("definition (2.0.1) of Pn" is not.)
+    /// "p. 34", "pp. 84-5", "page 12": a page of this book, unless cited from another work.
+    private static let pageRef = re(#"(?<![A-Za-z])(?:pp?\.[ \t]?|(?i:pages?)[ \t]+)(\d{1,4})(?!\d|\.\d|[A-Za-z])"#)
+    /// Just before "p. 34": a citation ("[AM], p. 81", "Lang, Algebra, 1965, p. 3", "vol. II, p. 220").
+    private static let pageCitedBefore = re(#"\]|\b(?:1[5-9]|20)\d{2}[a-z]?\b|(?i:\bvol\b)"#)
+    /// Years, by which a page of references is known.
+    private static let year = re(#"\b(?:1[5-9]|20)\d{2}[a-z]?\b"#)
     private static let citedAfter = re(#"^\s*(of|in)\s*(?:\[|(?!(?:Section|Chapter|Appendix|Part|Lemma|Theorem|Proposition|Corollary|Remark|Example|Exercise|Definition)\b)[A-Z][a-z]{2,})"#)
 
     // MARK: Normalizing
@@ -732,9 +749,56 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
         }
         // A section reference ("Section 3.2") is not also a statement's number.
         let sectionRanges = sectionTokens.map(\.range)
-        return parsed.filter { t in !sectionRanges.contains { NSIntersectionRange($0, t.range).length > 0 } }.map { t in
+        let found = parsed.filter { t in !sectionRanges.contains { NSIntersectionRange($0, t.range).length > 0 } }.map { t in
             RefToken(pageIndex: p, range: t.range, text: s.substring(with: t.range), resolution: resolve(t, page: p))
         } + sectionTokens
+        // Pages: "see p. 34" in the text; the numbers of contents and index pages.
+        let pages = pageTokens(p, s) + (listingTokens[p] ?? [])
+        return found + pages.filter { t in !found.contains { NSIntersectionRange($0.range, t.range).length > 0 } }
+    }
+
+    /// Whether `pos` is inside square brackets opened on this line or the one before
+    /// ("Matsumura [2: (a) p. 121; (b) p. 104 …]", "[loc. cit., Th. 72, p. 240]").
+    private static func inBrackets(_ s: NSString, _ pos: Int) -> Bool {
+        var lineStart = s.range(of: "\n", options: .backwards, range: NSRange(location: 0, length: pos)).location
+        if lineStart != NSNotFound, lineStart > 0 {
+            lineStart = s.range(of: "\n", options: .backwards, range: NSRange(location: 0, length: lineStart)).location
+        }
+        let from = lineStart == NSNotFound ? 0 : lineStart
+        let before = NSRange(location: from, length: pos - from)
+        let open = s.range(of: "[", options: .backwards, range: before).location
+        guard open != NSNotFound else { return false }
+        let close = s.range(of: "]", options: .backwards, range: before).location
+        return close == NSNotFound || close < open
+    }
+
+    /// "p. 34", "pp. 84-5", "page 12" on a page: that printed page, unless cited from another work.
+    private func pageTokens(_ p: Int, _ s: NSString) -> [RefToken] {
+        guard !printedPages.isEmpty else { return [] }
+        let text = s as String, whole = NSRange(location: 0, length: s.length)
+        let matches = Self.pageRef.matches(in: text, range: whole)
+        guard !matches.isEmpty else { return [] }
+        // A page of references: its page numbers are other works' pages.
+        if Self.year.numberOfMatches(in: text, range: whole) >= 4 { return [] }
+        return matches.map { m in
+            let numRange = m.range(at: 1)
+            let number = s.substring(with: numRange)
+            let resolution: RefResolution
+            let from = max(0, m.range.location - 30)
+            let before = s.substring(with: NSRange(location: from, length: m.range.location - from))
+            let end = m.range.location + m.range.length
+            let after = s.substring(with: NSRange(location: end, length: min(12, s.length - end)))
+            if Self.inBrackets(s, m.range.location)
+                || Self.pageCitedBefore.firstMatch(in: before, range: NSRange(location: 0, length: (before as NSString).length)) != nil
+                || Self.citedAfter.firstMatch(in: after, range: NSRange(location: 0, length: (after as NSString).length)) != nil {
+                resolution = .refused("citation")
+            } else if let i = printedPages[number] {
+                resolution = .target(.page(number, at: i))
+            } else {
+                resolution = .refused("no such page")
+            }
+            return RefToken(pageIndex: p, range: m.range, text: s.substring(with: m.range), resolution: resolution)
+        }
     }
 
     private func resolve(_ t: Parsed, page p: Int) -> RefResolution {
@@ -955,6 +1019,147 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
             index.topOfPage = topOfPage
             index.topOfChapter = chapterTops
         }
+        index.printedPages = printedPageNumbers(doc, texts: texts)
+        index.listingTokens = listingTokens(doc, texts: texts, printed: index.printedPages)
         return index
+    }
+
+    // MARK: Printed pages
+
+    /// Printed page numbers and the page each is on: from the document's page labels when it has
+    /// its own ("i", "ii", …, "1", "2"), otherwise read from the numbers at the top or bottom of
+    /// its pages. Empty when neither tells.
+    static func printedPageNumbers(_ doc: PDFDocument, texts: [String]) -> [String: Int] {
+        let n = doc.pageCount
+        let labels = (0..<n).map { doc.page(at: $0)?.label }
+        if labels.enumerated().contains(where: { $0.element != nil && $0.element != "\($0.offset + 1)" }) {
+            var map: [String: Int] = [:], twice = Set<String>()
+            for (i, l) in labels.enumerated() {
+                guard let l = l?.trimmingCharacters(in: .whitespaces).lowercased(), !l.isEmpty else { continue }
+                if map[l] != nil { twice.insert(l) } else { map[l] = i }
+            }
+            for l in twice { map[l] = nil }
+            return map
+        }
+        // "26 Prime ideals" at the top, "vii" or "12" at the bottom: (page, printed number).
+        let head = re(#"^\s*(\d{1,4})(?:\s|$)"#), tail = re(#"(?:^|\s)(\d{1,4})\s*$"#)
+        var seen: [(page: Int, number: Int)] = []
+        for (i, t) in texts.enumerated() {
+            let ls = t.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            var numbers = Set<Int>()
+            for l in [ls.first, ls.last].compactMap({ $0 }) {
+                for r in [head, tail] {
+                    if let m = r.firstMatch(in: l, range: NSRange(location: 0, length: (l as NSString).length)),
+                       let v = Int((l as NSString).substring(with: m.range(at: 1))), v >= 1, v <= n { numbers.insert(v) }
+                }
+            }
+            for v in numbers where i - v >= -1 { seen.append((i, v)) }
+        }
+        // A number counts when another one near it agrees on the offset (stray OCR digits do not).
+        let agreed = seen.filter { a in seen.contains { b in b.page != a.page && abs(b.page - a.page) <= 20 && b.page - b.number == a.page - a.number } }
+        guard agreed.count >= 5 else { return [:] }
+        let top = agreed.map(\.number).max()!
+        var map: [String: Int] = [:]
+        for v in 1...top {
+            // The offset of the nearest agreed page numbers.
+            let near = agreed.sorted { abs($0.number - v) < abs($1.number - v) }.prefix(3)
+            let offsets = Dictionary(grouping: near, by: { $0.page - $0.number }).max { $0.value.count < $1.value.count }!.key
+            let i = v + offsets
+            if i >= 0, i < n { map["\(v)"] = i }
+        }
+        return map
+    }
+
+    /// Page numbers on contents and index pages: "injective hull, 145, 280", a contents entry's
+    /// number at the right margin (and its title, on the same row), each a jump to that page.
+    static func listingTokens(_ doc: PDFDocument, texts: [String], printed: [String: Int]) -> [Int: [RefToken]] {
+        guard !printed.isEmpty else { return [:] }
+        let page = #"(?:\d{1,4}|[ivxl]{1,6})"#
+        let commaRun = re(#",[ \t]*("# + page + #"(?:[ \t]*,[ \t]*"# + page + #")*)[ \t]*,?[ \t]*$"#)
+        let alone = re(#"^("# + page + #"(?:[ \t]*,[ \t]*"# + page + #")*)[ \t]*,?$"#)
+        let trailing = re(#"[A-Za-z][^\d\n]*?[ \t.]("# + page + #")$"#)
+        let number = re(page)
+        let ownNumber = Dictionary(printed.map { ($0.value, $0.key) }, uniquingKeysWith: { a, _ in a })
+        var result: [Int: [RefToken]] = [:]
+        for (p, text) in texts.enumerated() {
+            let s = text as NSString
+            var lines: [NSRange] = []
+            s.enumerateSubstrings(in: NSRange(location: 0, length: s.length), options: [.byLines, .substringNotRequired]) { _, r, _, _ in
+                var a = r.location, e = r.location + r.length
+                while a < e, let u = UnicodeScalar(s.character(at: a)), CharacterSet.whitespaces.contains(u) { a += 1 }
+                while e > a, let u = UnicodeScalar(s.character(at: e - 1)), CharacterSet.whitespaces.contains(u) { e -= 1 }
+                if e > a { lines.append(NSRange(location: a, length: e - a)) }
+            }
+            guard lines.count >= 8 else { continue }
+            // A page of references ends its lines in other works' pages.
+            if Self.year.numberOfMatches(in: text, range: NSRange(location: 0, length: s.length)) >= 4 { continue }
+            // Lines ending in page numbers: 0 after a comma (an index), 1 numbers alone, 2 after a title.
+            var cands: [(line: Int, kind: Int, numbers: [NSRange])] = []
+            for (k, r) in lines.enumerated() {
+                let l = s.substring(with: r), lr = NSRange(location: 0, length: (l as NSString).length)
+                func nums(_ g: NSRange) -> [NSRange] { number.matches(in: l, range: g).map { NSRange(location: r.location + $0.range.location, length: $0.range.length) } }
+                if let m = commaRun.firstMatch(in: l, range: lr) { cands.append((k, 0, nums(m.range(at: 1)))) }
+                else if let m = alone.firstMatch(in: l, range: lr) { cands.append((k, 1, nums(m.range(at: 1)))) }
+                else if let m = trailing.firstMatch(in: l, range: lr) { cands.append((k, 2, nums(m.range(at: 1)))) }
+            }
+            guard cands.count >= 8, cands.count * 10 >= lines.count * 3, let pg = doc.page(at: p) else { continue }
+            func box(_ r: NSRange) -> CGRect? {
+                guard let b = pg.selection(for: r)?.bounds(for: pg), !b.isEmpty else { return nil }
+                return b
+            }
+            let boxes = lines.map(box)
+            guard let right = boxes.compactMap({ $0?.maxX }).max(), let left = boxes.compactMap({ $0?.minX }).min() else { continue }
+            func atRight(_ b: CGRect) -> Bool { b.maxX >= right - 15 && b.minX >= left + (right - left) / 2 }
+            let candLines = Set(cands.map(\.line))
+            var tokens: [RefToken] = []
+            var column: [(range: NSRange, target: Int)] = []   // contents numbers at the right margin, in order
+            for c in cands {
+                let edge = c.line == 0 || c.line == lines.count - 1
+                let afterComma = c.line > 0 && s.substring(with: lines[c.line - 1]).hasSuffix(",")
+                for r in c.numbers {
+                    let v = s.substring(with: r).lowercased()
+                    if edge, ownNumber[p] == v { continue }   // the page's own number
+                    guard let target = printed[v], target != p else { continue }
+                    let ok: Bool
+                    switch c.kind {
+                    case 0: ok = true
+                    case 1: ok = afterComma || (c.numbers.count == 1 && box(r).map(atRight) == true)
+                    default: ok = box(r).map(atRight) == true
+                    }
+                    guard ok else { continue }
+                    if c.kind != 0 && !afterComma { column.append((r, target)) }
+                    tokens.append(RefToken(pageIndex: p, range: r, text: s.substring(with: r), resolution: .target(.page(v, at: target))))
+                }
+            }
+            // A contents column reads in order; numbers out of order are something else, and none are used.
+            let rises = zip(column, column.dropFirst()).filter { $0.target <= $1.target }.count
+            if column.count >= 2, rises * 10 < (column.count - 1) * 7 {
+                let drop = Set(column.map(\.range.location))
+                tokens.removeAll { drop.contains($0.range.location) }
+                column = []
+            }
+            // The contents' titles: on the same line before the number, or on the same row to its left.
+            for (r, target) in column {
+                guard let b = box(r) else { continue }
+                let v = s.substring(with: r).lowercased()
+                let line = lines.first { NSLocationInRange(r.location, $0) }!
+                var titles: [NSRange] = []
+                if line.location < r.location {
+                    var e = r.location
+                    while e > line.location, let u = UnicodeScalar(s.character(at: e - 1)), " \t.".unicodeScalars.contains(u) { e -= 1 }
+                    if e > line.location { titles.append(NSRange(location: line.location, length: e - line.location)) }
+                } else {
+                    for (k, l) in lines.enumerated() where !candLines.contains(k) {
+                        guard let lb = boxes[k], lb.maxX < b.minX, abs(lb.midY - b.midY) <= b.height * 0.6 else { continue }
+                        titles.append(l)
+                    }
+                }
+                for t in titles {
+                    tokens.append(RefToken(pageIndex: p, range: t, text: s.substring(with: t), resolution: .target(.page(v, at: target))))
+                }
+            }
+            if !tokens.isEmpty { result[p] = tokens }
+        }
+        return result
     }
 }
