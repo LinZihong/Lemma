@@ -97,7 +97,17 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
     private static let contentsHead = re(#"^\s*(Table of )?Contents\b"#)
     private static let backHead = re(#"^(Bibliography|References|Index|Results from Algebra|Index of Notation|List of Symbols|Notes on (?:the )?Exercises|Answers(?: to (?:Selected )?Exercises)?|Hints(?: to Exercises)?|Solutions(?: to (?:Selected )?Exercises)?|List of Notation)\s*$"#)
     private static let kinds = "Theorem|Proposition-Definition|Proposition|Lemma|Corollary|Examples?|Remarks?|Notation|Caution|Conjecture|Claim|Definition|Exercise|Problem|Fact|Construction|Question|THEOREM|PROPOSITION|LEMMA|COROLLARY|REMARK|EXAMPLE|DEFINITION"
-    private static let label = re(#"(?m)^[ \t]*(?:\(\d{1,2}\.[A-Z]\)[ \t]*)?("# + kinds + #")[ \t]+([0-9lIO]{1,2}(?:[ \t]?\.[ \t]?[0-9lIO]{1,2}){1,3}(?:\.?[A-Z])?)(?![\d.]*\d)(?=[ \t]*(?:\.(?=\s|$)|:|$)|[ \t]+(?:[A-Z]|\([ \t]?(?!(?:[a-h]|i{1,3}|iv|vi{0,3}|ix|x)\))(?:[A-Z\[]|[a-z]{2,})|\(?(?:i|a|1)\)[ \t]+[A-Z]|\[[A-Z][^\]\n]{0,60}\]))"#)
+    private static let label = re(#"(?m)^[ \t]*(?:\(\d{1,2}\.[A-Z]\)[ \t]*)?("# + kinds + #")[ \t]+(?:\([ \t]?)?([0-9lIO]{1,2}(?:[ \t]?\.[ \t]?[0-9lIO]{1,2}){1,3}(?:\.?[A-Z])?)(?![\d.]*\d)([ \t]?\))?(?=[ \t]*(?:\.(?=\s|$)|:|$)|[ \t]+(?:[A-Z]|\([ \t]?(?!(?:[a-h]|i{1,3}|iv|vi{0,3}|ix|x)\))(?:[A-Z\[]|[a-z]{2,})|\(?(?:i|a|1)\)[ \t]+[A-Z]|\[[A-Z][^\]\n]{0,60}\]))"#)
+    /// Where a `label` match's number ends, past its closing bracket ("THEOREM (1.2)." in Mori);
+    /// nil when the brackets do not pair.
+    private static func labelEnd(_ m: NSTextCheckingResult, in s: NSString) -> Int? {
+        let num = m.range(at: 2), close = m.range(at: 3)
+        var i = num.location - 1
+        while i >= 0, s.character(at: i) == 0x20 || s.character(at: i) == 0x09 { i -= 1 }
+        let opened = i >= 0 && s.character(at: i) == 0x28
+        guard opened == (close.location != NSNotFound) else { return nil }
+        return opened ? close.location + close.length : num.location + num.length
+    }
     /// "Proposition II.3.", "Theorem IV.13 (Castelnuovo).": the chapter in the label itself (Beauville).
     private static let labelRoman = re(#"(?m)^[ \t]*("# + kinds + #")[ \t]+([IVX]{1,5})\.[ \t]?(\d{1,3}(?:\.\d{1,3})?)(?![\d.]*\d)(?=[ \t]*(?:\.(?=\s|$)|:|$)|[ \t]+(?:[A-Z]|\([ \t]?(?!(?:[a-h]|i{1,3}|iv|vi{0,3}|ix|x)\))(?:[A-Z\[]|[a-z]{2,})|\(?(?:i|a|1)\)[ \t]+[A-Z]|\[[A-Z][^\]\n]{0,60}\]))"#)
     /// "VI.15", "Theorem IV.13", "III.11(ii)", "(VIII.11.5a)": a chapter in Roman numerals and its item.
@@ -252,8 +262,8 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
             let whole = NSRange(location: 0, length: ns.length)
             firstCount += Self.labelFirst.numberOfMatches(in: texts[p], range: whole)
             for m in Self.label.matches(in: texts[p], range: whole) {
+                guard let after = Self.labelEnd(m, in: ns), m.range(at: 3).location == NSNotFound else { continue }
                 plainCount += 1
-                let after = m.range(at: 2).location + m.range(at: 2).length
                 if after < ns.length, let c = UnicodeScalar(ns.character(at: after)), ".:".unicodeScalars.contains(c) { strongCount += 1 }
             }
         }
@@ -299,7 +309,18 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
             let firstNonEmpty = pageLines.firstIndex { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? 0
             for m in Self.label.matches(in: texts[p], range: whole) {
                 let numRange = m.range(at: 2)
-                let afterStart = numRange.location + numRange.length
+                guard let afterStart = Self.labelEnd(m, in: s) else { continue }
+                // "THEOREM (1.2). If…" (Mori): with its number in brackets a label must end in a full
+                // stop and begin a sentence, as "…the Vanishing⏎Theorem (2.64):" (a mention) does not.
+                if m.range(at: 3).location != NSNotFound {
+                    guard afterStart < s.length, s.character(at: afterStart) == 0x2E else { continue }
+                    let lineStart = s.lineRange(for: NSRange(location: m.range(at: 1).location, length: 0)).location
+                    let lineNo = s.substring(to: lineStart).components(separatedBy: "\n").count - 1
+                    if lineNo > firstNonEmpty {
+                        guard let prev = pageLines[..<lineNo].last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }),
+                              prev.range(of: #"[.:)∎□]\s*$"#, options: .regularExpression) != nil else { continue }
+                    }
+                }
                 let after = s.substring(with: NSRange(location: afterStart, length: min(3, s.length - afterStart)))
                     .trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
                 let strong = after.first.map { ".(:".contains($0) } ?? false
@@ -1064,9 +1085,12 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
         var map: [String: Int] = [:]
         for v in 1...top {
             // The offset of the nearest agreed page numbers.
-            let near = agreed.sorted { abs($0.number - v) < abs($1.number - v) }.prefix(3)
-            let offsets = Dictionary(grouping: near, by: { $0.page - $0.number }).max { $0.value.count < $1.value.count }!.key
-            let i = v + offsets
+            let near = agreed.sorted { (abs($0.number - v), $0.page) < (abs($1.number - v), $1.page) }.prefix(3)
+            // The offset most of them agree on; on a tie, the nearest one's.
+            let votes = Dictionary(grouping: near, by: { $0.page - $0.number }).mapValues(\.count)
+            let best = votes.values.max()!
+            let offset = near.first { votes[$0.page - $0.number] == best }!.page - near.first { votes[$0.page - $0.number] == best }!.number
+            let i = v + offset
             if i >= 0, i < n { map["\(v)"] = i }
         }
         return map
