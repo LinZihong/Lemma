@@ -110,6 +110,7 @@ enum SelfTest {
         }))
         func comments() -> [PDFAnnotation] { Comments.all(in: wc()?.reader.document).map { $0.0 } }
         steps.append((2.0, { snap("01-open") }))
+        let openSteps = steps.count
         steps.append((0.5, {
             guard let wc = wc(), let doc = wc.reader.document else { return }
             let sel = doc.findString("admissible", withOptions: .caseInsensitive).first
@@ -722,6 +723,60 @@ enum SelfTest {
                 }
             }
         }))
+
+        // LEMMA_SELFTEST_NOTEICON: only add a note to each bare marked passage of the file and
+        // report whether PDFKit's note icon shows where Lemma takes its click.
+        if ProcessInfo.processInfo.environment["LEMMA_SELFTEST_NOTEICON"] != nil {
+            steps = Array(steps[..<openSteps])
+            func nativeIconRects(_ wc: DocumentWindowController) -> [CGRect] {
+                func walk(_ v: NSView) -> [NSView] { v.subviews.flatMap { s in NSStringFromClass(type(of: s)).contains("CursorManagingImageView") && !s.isHidden ? [s] : walk(s) } }
+                return walk(wc.reader).map { $0.convert($0.bounds, to: nil) }
+            }
+            func report(_ label: String) {
+                guard let wc = wc(), let doc = wc.reader.document else { return }
+                let icons = nativeIconRects(wc)
+                for i in 0..<doc.pageCount { for a in doc.page(at: i)!.annotations where a.type != "Link" {
+                    var line = "\(label) p\(i) \(a.type ?? "?") contents=\(a.contents.map { "\"\($0.prefix(20))\"" } ?? "nil") popup=\(a.popup != nil)"
+                    if Comments.markupTypes.contains(a.type ?? ""), let page = a.page {
+                        let want = wc.reader.convert(wc.reader.convert(Comments.passageIcon(a), from: page), to: nil)
+                        line += " card=\(Comments.hasCard(a)) iconShown=\(icons.contains { $0.insetBy(dx: -4, dy: -4).intersects(want) })"
+                    }
+                    print(line)
+                } }
+                print("\(label): \(icons.count) native icons")
+            }
+            steps.append((0.3, { report("before") }))
+            // A click on PDFKit's icon of a passage with no note (an empty note of PDFKit's own) opens Lemma's editor.
+            steps.append((0.3, {
+                guard let wc = wc(), let win = wc.window, let r = nativeIconRects(wc).first else { print("icon click: no icon"); return }
+                let pt = CGPoint(x: r.midX, y: r.midY)
+                for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    if let ev = NSEvent.mouseEvent(with: t, location: pt, modifierFlags: [], timestamp: 0, windowNumber: win.windowNumber,
+                                                   context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                        t == .leftMouseDown ? wc.reader.mouseDown(with: ev) : wc.reader.mouseUp(with: ev)
+                    }
+                }
+                let opened = wc.debugEditing
+                print("icon click: Lemma editor opened \(opened != nil) for \(opened?.type ?? "-")")
+                wc.debugRevert()
+            }))
+            var targets: [PDFAnnotation] = []
+            steps.append((0.2, {
+                guard let doc = wc()?.reader.document else { return }
+                targets = (0..<doc.pageCount).flatMap { doc.page(at: $0)!.annotations.filter { Comments.markupTypes.contains($0.type ?? "") && !Comments.hasCard($0) } }
+            }))
+            for k in 0..<4 {
+                steps.append((0.3, {
+                    guard let wc = wc(), k < targets.count else { return }
+                    wc.reader.go(to: targets[k].bounds, on: targets[k].page!)
+                    wc.beginEditing(targets[k], isNew: false)
+                    wc.debugType("Note \(k) added in Lemma.")
+                }))
+                steps.append((0.3, { wc()?.commitEditing() }))
+                steps.append((0.6, { report("after \(k)") }))
+            }
+            steps.append((0.2, { exit(0) }))
+        }
 
         // Each step runs its delay after the previous one finished (slow steps never bunch the rest).
         func run(_ i: Int) {

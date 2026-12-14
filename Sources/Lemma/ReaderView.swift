@@ -251,7 +251,7 @@ final class ReaderView: PDFView {
     }
 
     /// The note whose icon this is: the commented annotation whose icon is nearest to it.
-    private func comment(forIcon icon: NSView) -> PDFAnnotation? {
+    private func comment(forIcon icon: NSView, where wanted: (PDFAnnotation) -> Bool = Comments.hasCard) -> PDFAnnotation? {
         let r = convert(icon.convert(icon.bounds, to: nil), from: nil)
         guard let page = page(for: CGPoint(x: r.midX, y: r.midY), nearest: true) else { return nil }
         let pr = convert(r, to: page)
@@ -261,7 +261,7 @@ final class ReaderView: PDFView {
             let dx = max(b.minX - c.x, 0, c.x - b.maxX), dy = max(b.minY - c.y, 0, c.y - b.maxY)
             return hypot(dx, dy)
         }
-        let best = page.annotations.filter { Comments.hasCard($0) }.min { distance($0) < distance($1) }
+        let best = page.annotations.filter(wanted).min { distance($0) < distance($1) }
         guard let best, distance(best) < 30 else { return nil }
         return best
     }
@@ -310,9 +310,18 @@ final class ReaderView: PDFView {
         // An open card on top wins over an icon hidden under it.
         let onCard = hit.map { cards.card(at: $0.1, on: $0.0) != nil } ?? false
         if !isPlacingNote, !notesHidden, !onCard {
-            if let icon = noteIconView(at: event.locationInWindow), let a = comment(forIcon: icon) {
-                window?.makeFirstResponder(self)
-                clickIcon(of: a); return
+            if let icon = noteIconView(at: event.locationInWindow) {
+                if let a = comment(forIcon: icon) {
+                    window?.makeFirstResponder(self)
+                    clickIcon(of: a); return
+                }
+                // PDFKit also shows its icon on a highlight with an empty note of its own (its popup,
+                // from another app): the click writes the note in Lemma, never PDFKit's yellow popup.
+                if let m = comment(forIcon: icon, where: { Comments.markupTypes.contains($0.type ?? "") }) {
+                    window?.makeFirstResponder(self)
+                    ownsClick = true
+                    noteDelegate?.reader(self, edit: m); return
+                }
             }
             if let (page, pp) = hit, let a = commentIcon(at: pp, on: page) {
                 window?.makeFirstResponder(self)
