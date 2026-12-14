@@ -420,6 +420,14 @@ final class ReaderView: PDFView {
         }
     }
 
+    /// PDFKit shows a pointing hand over images. A scanned page is one image, with its OCR text
+    /// only where the words are, so the hand would show almost everywhere on it, between words
+    /// and in the margins, though nothing there can be clicked. Images get the cursor of what
+    /// else is under the pointer: an I-beam on text, a hand on a link, otherwise an arrow.
+    override func setCursorFor(_ area: PDFAreaOfInterest) {
+        super.setCursorFor(area.subtracting(.imageArea))
+    }
+
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
         if isPlacingNote { NSCursor.crosshair.set(); return }
