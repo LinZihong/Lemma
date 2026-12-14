@@ -462,6 +462,9 @@ final class ReaderView: PDFView {
         }
         if let comment { select(comment) }
         let base = comment == nil ? (super.menu(for: event) ?? NSMenu()) : NSMenu()
+        // On a highlight PDFKit offers its own note and colours: its note is a yellow popup Lemma
+        // neither shows nor typesets. Lemma's own items take their place.
+        if PDFContextMenu.stripAnnotationItems(from: base) { PDFContextMenu.tidySeparators(base) }
         let items = noteDelegate?.readerContextMenu(self, for: comment, at: hit?.1 ?? .zero, on: hit?.0) ?? []
         if !items.isEmpty {
             if !base.items.isEmpty { base.insertItem(.separator(), at: 0) }
@@ -695,5 +698,38 @@ final class RefUnderlineView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor.controlAccentColor.setFill()
         for l in lines { NSRect(x: l.minX, y: l.minY - (isFlipped ? 1 : 0), width: l.width, height: 1).fill() }
+    }
+}
+
+/// PDFKit's context menu, minus what it offers for an annotation under the pointer.
+enum PDFContextMenu {
+    /// Removes PDFKit's items that act on an annotation (its "Add Note", "Remove Highlight" and
+    /// style picker). Returns whether any went.
+    @discardableResult
+    static func stripAnnotationItems(from menu: NSMenu) -> Bool {
+        let tied = menu.items.filter { isAnnotationItem($0) }
+        guard !tied.isEmpty else { return false }
+        for it in menu.items where tied.contains(it) || isStylePicker(it) { menu.removeItem(it) }
+        return true
+    }
+
+    static func isAnnotationItem(_ it: NSMenuItem) -> Bool {
+        if it.representedObject is PDFAnnotation { return true }
+        let sel = it.action.map(NSStringFromSelector) ?? ""
+        return sel == "_addNote:" || sel == "_removeMarkup:"
+    }
+
+    static func isStylePicker(_ it: NSMenuItem) -> Bool {
+        guard let v = it.view else { return false }
+        return NSStringFromClass(type(of: v)).contains("MarkupStylePicker")
+    }
+
+    /// No separator at either end, and none twice in a row.
+    static func tidySeparators(_ menu: NSMenu) {
+        var last = true
+        for it in menu.items {
+            if it.isSeparatorItem { if last { menu.removeItem(it) } else { last = true } } else { last = false }
+        }
+        while let it = menu.items.last, it.isSeparatorItem { menu.removeItem(it) }
     }
 }

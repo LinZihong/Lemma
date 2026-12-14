@@ -737,22 +737,27 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     /// Back is about references: it appears once you have followed a link in the paper.
     func readerWillFollowLink(_ view: ReaderView) { trail.departing() }
 
+    /// A "Color" submenu for a note or highlight, with Lemma's colours (undoable).
+    private func colorMenu(for a: PDFAnnotation) -> NSMenuItem {
+        let colorItem = NSMenuItem(title: "Color", action: nil, keyEquivalent: "")
+        let colors = NSMenu()
+        for c in NoteColor.allCases {
+            let it = ClosureMenuItem(title: c.title) { [weak self] in self?.setColor(c, of: a) }
+            it.image = Swatch.image(c, diameter: 10)
+            it.state = c == Comments.color(a) ? .on : .off
+            colors.addItem(it)
+        }
+        colorItem.submenu = colors
+        return colorItem
+    }
+
     func readerContextMenu(_ view: ReaderView, for comment: PDFAnnotation?, at point: CGPoint, on page: PDFPage?) -> [NSMenuItem] {
         if isReadOnly { return [] }
         if let a = comment {
             var items: [NSMenuItem] = []
             items.append(ClosureMenuItem(title: isOpen(a) ? "Close Note" : "Open Note") { [weak self] in self?.reader(view, toggle: a) })
             items.append(ClosureMenuItem(title: "Edit Note") { [weak self] in self?.beginEditing(a, isNew: false) })
-            let colorItem = NSMenuItem(title: "Color", action: nil, keyEquivalent: "")
-            let colors = NSMenu()
-            for c in NoteColor.allCases {
-                let it = ClosureMenuItem(title: c.title) { [weak self] in self?.setColor(c, of: a) }
-                it.image = Swatch.image(c, diameter: 10)
-                it.state = c == Comments.color(a) ? .on : .off
-                colors.addItem(it)
-            }
-            colorItem.submenu = colors
-            items.append(colorItem)
+            items.append(colorMenu(for: a))
             items.append(ClosureMenuItem(title: "Copy LaTeX Source") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(Comments.source(a), forType: .string)
@@ -772,18 +777,20 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             return items
         }
         var items: [NSMenuItem] = []
+        let bare = page.flatMap { p in p.annotations.last(where: { Comments.markupTypes.contains($0.type ?? "")
+            && Comments.lineRects(of: $0).contains { $0.contains(point) } }) }
         if let sel = reader.currentSelection, !(sel.string ?? "").isEmpty {
             items.append(ClosureMenuItem(title: "Add Note to Selection") { [weak self] in self?.addComment(nil) })
             items.append(ClosureMenuItem(title: "Highlight") { [weak self] in self?.highlightSelection(nil) })
-        } else if let page {
+        } else if let page, bare == nil {
             items.append(ClosureMenuItem(title: "Add Note Here") { [weak self] in
                 self?.reader(view, placeCommentAt: point, on: page)
             })
         }
         // A bare highlight: add a note to it, or remove it.
-        if let page, let hl = page.annotations.last(where: { Comments.markupTypes.contains($0.type ?? "")
-            && Comments.lineRects(of: $0).contains { $0.contains(point) } }) {
+        if let page, let hl = bare {
             items.append(ClosureMenuItem(title: "Add Note to Highlight") { [weak self] in self?.beginEditing(hl, isNew: false) })
+            items.append(colorMenu(for: hl))
             items.append(ClosureMenuItem(title: "Remove Highlight") { [weak self] in self?.remove([(hl, page)], action: "Remove Highlight") })
         }
         return items

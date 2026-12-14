@@ -155,6 +155,47 @@ enum SelfTest {
             wc.commitEditing()
             print("empty new note discarded: \(comments().count == before)")
         }))
+        // A bare highlight given a note afterwards ("Add Note to Highlight") shows PDFKit's note icon.
+        var bare: PDFAnnotation?
+        func nativeIcons(_ v: NSView) -> [NSView] {
+            v.subviews.flatMap { s in NSStringFromClass(type(of: s)).contains("CursorManagingImageView") && !s.isHidden ? [s] : nativeIcons(s) }
+        }
+        steps.append((0.3, {
+            guard let wc = wc(), let page = wc.reader.document?.page(at: 0),
+                  let sel = wc.reader.document?.findString("shows that the", withOptions: []).first else { print("bare highlight: no text"); return }
+            wc.reader.setCurrentSelection(sel, animate: false)
+            wc.highlightSelection(nil)
+            bare = page.annotations.last { $0.type == "Highlight" && ($0.contents ?? "").isEmpty }
+            print("bare highlight made: \(bare != nil), native icons now \(nativeIcons(wc.reader).count)")
+            // Right-click on it: Lemma's items only, none of PDFKit's (its note is a popup Lemma doesn't show).
+            guard let h = bare, let line = Comments.lineRects(of: h).first, let win = wc.window else { return }
+            let at = wc.reader.convert(wc.reader.convert(CGPoint(x: line.midX, y: line.midY), from: page), to: nil)
+            if let ev = NSEvent.mouseEvent(with: .rightMouseDown, location: at, modifierFlags: [], timestamp: 0,
+                                           windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+               let menu = wc.reader.menu(for: ev) {
+                let titles = menu.items.map(\.title)
+                let pdfkit = menu.items.filter { PDFContextMenu.isAnnotationItem($0) || PDFContextMenu.isStylePicker($0) }.count
+                print("highlight menu: Lemma's note item \(titles.contains("Add Note to Highlight")), PDFKit annotation items \(pdfkit), \"Remove Highlight\" \(titles.filter { $0 == "Remove Highlight" }.count)x, colour \(titles.contains("Color")), sticky item \(titles.contains("Add Note Here"))")
+            }
+            wc.reader.select(nil)
+        }))
+        steps.append((0.4, {
+            guard let wc = wc(), let h = bare else { return }
+            wc.beginEditing(h, isNew: false)
+            wc.debugType("A note added to an existing highlight.")
+        }))
+        steps.append((0.3, { wc()?.commitEditing() }))
+        steps.append((0.6, {
+            guard let wc = wc(), let h = bare, let page = h.page else { return }
+            let want = wc.reader.convert(wc.reader.convert(Comments.passageIcon(h), from: page), to: nil)
+            let icons = nativeIcons(wc.reader).map { $0.convert($0.bounds, to: nil) }
+            print("note added to bare highlight: contents set \(!(h.contents ?? "").isEmpty), native icon at its place \(icons.contains { $0.insetBy(dx: -4, dy: -4).intersects(want) }) (icons \(icons.count))")
+            snap("05b-note-on-highlight")
+        }))
+        steps.append((0.2, {
+            guard let wc = wc(), let h = bare, let page = h.page else { return }
+            page.removeAnnotation(h); wc.reader.cards.sync()
+        }))
         // Editing safety: typing marks the document edited; a save mid-edit then ⌘. restores the note.
         steps.append((0.3, {
             guard let wc = wc(), let doc = wc.document as? NSDocument,
