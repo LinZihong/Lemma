@@ -81,6 +81,8 @@ enum Settings {
     static var proseFont: ProseFont { ProseFont(rawValue: d.string(forKey: "proseFont") ?? "") ?? .charter }
     /// Comments start folded (a note bubble you click), or open.
     static var commentsOpen: Bool { d.bool(forKey: "commentsOpen") }
+    /// Documents open as tabs of the front window, or (by default) in windows of their own.
+    static var openInTabs: Bool { d.bool(forKey: "openInTabs") }
 
     static var authorName: String {
         let custom = (d.string(forKey: "authorName") ?? "").trimmingCharacters(in: .whitespaces)
@@ -103,6 +105,7 @@ struct SettingsView: View {
     @AppStorage("maxWidth") private var maxWidth = 220.0
     @AppStorage("noteColor") private var noteColor = NoteColor.yellow.rawValue
     @AppStorage("commentsOpen") private var commentsOpen = false
+    @AppStorage("openInTabs") private var openInTabs = false
     @AppStorage("proseFont") private var proseFont = Settings.ProseFont.charter.rawValue
     @AppStorage("authorName") private var authorName = ""
 
@@ -169,9 +172,22 @@ struct SettingsView: View {
             } header: {
                 Text("Showing notes")
             }
+
+            Section {
+                Picker("Open PDFs in", selection: $openInTabs) {
+                    Text("New windows").tag(false)
+                    Text("Tabs in the front window").tag(true)
+                }
+                .pickerStyle(.radioGroup)
+            } header: {
+                Text("Windows")
+            } footer: {
+                Text("In full screen, macOS opens new windows as tabs anyway. Window \u{203A} Merge All Windows gathers them at any time.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
-        .frame(width: 540, height: 700)
+        .frame(width: 540, height: 800)
         .onChange(of: preamble) { _, _ in Settings.didChange() }
         .onChange(of: fontSize) { _, _ in Settings.didChange() }
         .onChange(of: maxWidth) { _, _ in Settings.didChange() }

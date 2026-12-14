@@ -36,7 +36,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                               backing: .buffered, defer: false)
         window.titlebarSeparatorStyle = .automatic
         window.toolbarStyle = .unified
-        window.tabbingMode = .preferred
+        // In a window of its own unless tabs are asked for (macOS's own setting then still applies).
+        window.tabbingMode = Settings.openInTabs ? .preferred : .automatic
         window.minSize = NSSize(width: 520, height: 420)
         super.init(window: window)
         shouldCascadeWindows = true
