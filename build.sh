@@ -11,12 +11,16 @@ cp "$BIN" "$APP/Contents/MacOS/Lemma"
 cp Info.plist "$APP/Contents/Info.plist"
 cp Resources/lemma-mathjax.js "$APP/Contents/Resources/"
 cp Resources/Fonts/* "$APP/Contents/Resources/Fonts/"
-if [ ! -f build.noindex/AppIcon.icns ]; then
-  mkdir -p build.noindex/AppIcon.iconset
+# The icon is drawn by tools/make-icon.swift (redrawn when the script changes). 16 and 32 px
+# come from its simplified "small" master; larger sizes from the full drawing.
+if [ ! -f build.noindex/AppIcon.icns ] || [ tools/make-icon.swift -nt build.noindex/AppIcon.icns ]; then
+  rm -rf build.noindex/AppIcon.iconset; mkdir -p build.noindex/AppIcon.iconset
   swift tools/make-icon.swift Resources/Fonts build.noindex/icon-1024.png
+  swift tools/make-icon.swift Resources/Fonts build.noindex/icon-small-1024.png small
+  px() { if [ "$1" -le 32 ]; then echo build.noindex/icon-small-1024.png; else echo build.noindex/icon-1024.png; fi; }
   for s in 16 32 128 256 512; do
-    sips -z $s $s build.noindex/icon-1024.png --out build.noindex/AppIcon.iconset/icon_${s}x${s}.png >/dev/null
-    d=$((s*2)); sips -z $d $d build.noindex/icon-1024.png --out build.noindex/AppIcon.iconset/icon_${s}x${s}@2x.png >/dev/null
+    sips -z $s $s "$(px $s)" --out build.noindex/AppIcon.iconset/icon_${s}x${s}.png >/dev/null
+    d=$((s*2)); sips -z $d $d "$(px $d)" --out build.noindex/AppIcon.iconset/icon_${s}x${s}@2x.png >/dev/null
   done
   iconutil -c icns build.noindex/AppIcon.iconset -o build.noindex/AppIcon.icns
 fi

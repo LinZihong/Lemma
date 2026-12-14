@@ -41,6 +41,8 @@ Math is typeset by [MathJax](https://www.mathjax.org) 3.2.2 running inside JavaS
 ./build.sh            # → build.noindex/Lemma.app (Apple silicon, macOS 26+, ad-hoc signed; ".noindex" keeps this copy out of Spotlight)
 ```
 
+The app icon is drawn by `tools/make-icon.swift` (a homage to Grothendieck's 1971 Riemann–Roch note, drawn from scratch; its `small` variant is the 16 and 32 px master). Every other icon design explored is kept in `tools/icon-proposals/`.
+
 `Resources/lemma-mathjax.js` is generated from `mathjax/entry.js` by `mathjax/build-mathjax.sh`. Only rebuilding it needs node.
 
 Developer tools:
