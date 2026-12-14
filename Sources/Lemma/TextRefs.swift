@@ -65,6 +65,8 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
     private(set) var topOfPage: [Int] = []
     /// The outline's top-level entry for a chapter id ("II" for "Chapter II. Schemes").
     private(set) var topOfChapter: [String: Int] = [:]
+    /// Bibliography entries ("[Har77] R. Hartshorne…", "[1] …") by key, for citations. Set once, by `build`.
+    private(set) var citeTargets: [String: RefTarget] = [:]
     /// Printed page numbers ("45", "ix") and the page each is printed on. Set once, by `build`.
     private(set) var printedPages: [String: Int] = [:]
     /// Page numbers on contents and index pages, and the contents' titles beside them, found by
@@ -162,6 +164,12 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
     private static let pageRef = re(#"(?<![A-Za-z])(?:pp?\.[ \t]?|(?i:pages?)[ \t]+)(\d{1,4})(?!\d|\.\d|[A-Za-z])"#)
     /// Just before "p. 34": a citation ("[AM], p. 81", "Lang, Algebra, 1965, p. 3", "vol. II, p. 220").
     private static let pageCitedBefore = re(#"\]|\b(?:1[5-9]|20)\d{2}[a-z]?\b|(?i:\bvol\b)"#)
+    /// A bibliography's heading, alone on its line.
+    private static let bibHead = re(#"^(?i:references|bibliography|literature|works cited)\.?$"#)
+    /// A bibliography entry's key at the start of its line: "[Har77]", "[1]", "[EGA IV]".
+    private static let bibEntry = re(#"^\[[ \t]?([A-Za-z0-9][A-Za-z0-9+\-'’. ]{0,11}?)[ \t]?\][ \t]+\S"#)
+    /// Square brackets in the text, not right after a letter, digit or bracket ("k[x]", "B′[I]").
+    private static let citeGroup = re(#"(?<![\p{L}\p{N}\]\)′'’])\[([^\[\]\n]{1,80})\]"#)
     /// A line that is only "Contents" (or "Table of Contents"): a contents block starts below it.
     private static let contentsLine = re(#"^(?i:(?:table of )?contents)\.?$"#)
     /// Years, by which a page of references is known.
@@ -736,7 +744,8 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
             }
         }
         // "VI.15", "Theorem IV.13" outside brackets (inside them the brackets were read above).
-        if !explicitTargets.isEmpty || chapterIDs.contains(where: { $0.allSatisfy { "IVX".contains($0) } }) {
+        if !explicitTargets.isEmpty || chapterIDs.contains(where: { $0.allSatisfy { "IVX".contains($0) } })
+            || sectionTargets.keys.contains(where: { $0.first.map { "IVX".contains($0) } == true }) {
             let taken = parsed.map(\.range)
             for m in Self.romanRef.matches(in: text, range: whole) {
                 let numRange = NSRange(location: m.range(at: 2).location, length: m.range.location + m.range.length - m.range(at: 2).location)
@@ -776,8 +785,44 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
             RefToken(pageIndex: p, range: t.range, text: s.substring(with: t.range), resolution: resolve(t, page: p))
         } + sectionTokens
         // Pages: "see p. 34" in the text; the numbers of contents and index pages.
-        let pages = pageTokens(p, s) + (listingTokens[p] ?? [])
+        let pages = pageTokens(p, s) + (listingTokens[p] ?? []) + citationTokens(p, s)
         return found + pages.filter { t in !found.contains { NSIntersectionRange($0.range, t.range).length > 0 } }
+    }
+
+    /// "[1]", "[Har77, II.3.4]", "[2, 5]": a work in the bibliography, when its first part is one
+    /// of the bibliography's keys; further parts that are keys too.
+    private func citationTokens(_ p: Int, _ s: NSString) -> [RefToken] {
+        guard !citeTargets.isEmpty else { return [] }
+        var tokens: [RefToken] = []
+        for m in Self.citeGroup.matches(in: s as String, range: NSRange(location: 0, length: s.length)) {
+            let body = m.range(at: 1)
+            // "R+ [l1] + … + R+ [lr]", "[Z] = …": a class in a formula, not a citation.
+            var b = m.range.location - 1, a = m.range.location + m.range.length
+            while b >= 0, s.character(at: b) == 0x20 || s.character(at: b) == 0x0A { b -= 1 }
+            while a < s.length, s.character(at: a) == 0x20 { a += 1 }
+            let operators = "+=−-×·∘⊂⊆⊃∈∋≤≥<>*/^|≅⊕⊗→↦∼~"
+            if b >= 0, let u = UnicodeScalar(s.character(at: b)), operators.unicodeScalars.contains(u) { continue }
+            if a < s.length, let u = UnicodeScalar(s.character(at: a)), operators.unicodeScalars.contains(u) { continue }
+            var parts: [NSRange] = []
+            var start = body.location
+            for i in body.location...(body.location + body.length) {
+                if i == body.location + body.length || s.character(at: i) == 0x2C || s.character(at: i) == 0x3B {
+                    var a = start, e = i
+                    while a < e, s.character(at: a) == 0x20 { a += 1 }
+                    while e > a, s.character(at: e - 1) == 0x20 { e -= 1 }
+                    parts.append(NSRange(location: a, length: e - a))
+                    start = i + 1
+                }
+            }
+            guard let first = parts.first, citeTargets[s.substring(with: first)] != nil else { continue }
+            for r in parts {
+                let key = s.substring(with: r)
+                guard let t = citeTargets[key] else { continue }
+                tokens.append(RefToken(pageIndex: p, range: r, text: key,
+                                       resolution: t.pageIndex == p && NSIntersectionRange(t.labelRange, r).length > 0 ? .selfDefinition : .target(t)))
+            }
+        }
+        return tokens
     }
 
     /// Whether `pos` is inside square brackets opened on this line or the one before
@@ -844,7 +889,13 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
             if found.count > 1 { return .refused("ambiguous") }
         }
         // "VI.15" with no such labelled item: only a chapter found in the book can tell.
-        if t.roman, !(chapterRelative && chapterIDs.contains(t.chapter ?? "")) { return .refused("not found") }
+        if t.roman, !(chapterRelative && chapterIDs.contains(t.chapter ?? "")) {
+            // "(II.4)" with no such item, where II.4 is a section heading: that section.
+            if t.kind == nil, let c = t.chapter, let all = sectionTargets["\(c).\(t.number)"]?.filter({ $0.target.kind == "Section" }), all.count == 1 {
+                return .target(all[0].target)
+            }
+            return .refused("not found")
+        }
         let scope: String?
         if chapterRelative {
             guard let s = t.chapter ?? pageChapter[p] else { return .refused("no chapter here") }
@@ -1001,31 +1052,9 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
                         if pi != NSNotFound, let m = sectionEntry.firstMatch(in: label, range: NSRange(location: 0, length: lns.length)) {
                             let number = lns.substring(with: m.range(at: 1))
                             let kind = depth == 0 ? "Chapter" : "Section"
-                            // The heading: a line starting with the number (or "Chapter N"), with a word of the
-                            // title on it or on the next line, and no page number at its end (a running header).
                             let title = lns.substring(from: m.range.location + m.range.length)
-                            let word = title.split(whereSeparator: { !$0.isLetter }).first { $0.count >= 4 }.map { String($0.prefix(6)) } ?? ""
-                            let pat = "(?mi)^[ \\t]*(?:§[ \\t]*|Chapter[ \\t]+|Section[ \\t]+)?(" + NSRegularExpression.escapedPattern(for: number) + ")\\.?(?:[ \\t]|$)"
-                            let r = try? NSRegularExpression(pattern: pat)
-                            var placed = false
-                            for q in [pi, pi - 1, pi + 1, pi - 2] where q >= 0 && q < texts.count && !placed {
-                                let ts = texts[q] as NSString
-                                guard let r, !word.isEmpty else { break }
-                                // The page's first line is its running header; the heading is further down if it is there at all.
-                                let firstLine = ts.lineRange(for: NSRange(location: 0, length: 0))
-                                let hits = r.matches(in: texts[q], range: NSRange(location: 0, length: ts.length))
-                                let ordered = hits.filter { $0.range.location >= firstLine.location + firstLine.length } + hits.filter { $0.range.location < firstLine.location + firstLine.length }
-                                for h in ordered {
-                                    let line = ts.lineRange(for: h.range)
-                                    let text = ts.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines)
-                                    let next = line.location + line.length < ts.length ? ts.substring(with: ts.lineRange(for: NSRange(location: line.location + line.length, length: 0))) : ""
-                                    guard text.contains(word) || next.contains(word) else { continue }
-                                    if text.range(of: #"\s\d{1,4}$"#, options: .regularExpression) != nil { continue }
-                                    let key = RefKey(scope: nil, ns: .statement, number: number)
-                                    sections[number, default: []].append((RefTarget(key: key, kind: kind, pageIndex: q, labelRange: h.range(at: 1)), t))
-                                    placed = true
-                                    break
-                                }
+                            if let target = heading(texts, number: number, title: title, kind: kind, pages: [pi, pi - 1, pi + 1, pi - 2]) {
+                                sections[number, default: []].append((target, t))
                             }
                         }
                     }
@@ -1042,9 +1071,125 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
             index.topOfPage = topOfPage
             index.topOfChapter = chapterTops
         }
+        index.citeTargets = bibliography(texts)
         index.printedPages = printedPageNumbers(doc, texts: texts)
         index.listingTokens = listingTokens(doc, texts: texts, printed: index.printedPages)
+        if index.sectionTargets.isEmpty { index.sectionsFromContents(texts) }
         return index
+    }
+
+    // MARK: Sections
+
+    /// A section's heading on one of `pages`, tried in order: a line starting with the number (or
+    /// "Chapter N"), with a word of the title on it or on the next line, and no page number at its
+    /// end (a running header).
+    static func heading(_ texts: [String], number: String, title: String, kind: String, pages: [Int]) -> RefTarget? {
+        let word = title.split(whereSeparator: { !$0.isLetter }).first { $0.count >= 4 }.map { String($0.prefix(6)) } ?? ""
+        let pat = "(?mi)^[ \\t]*(?:§[ \\t]*|Chapter[ \\t]+|Section[ \\t]+)?(" + NSRegularExpression.escapedPattern(for: number) + ")\\.?(?:[ \\t]|$)"
+        guard !word.isEmpty, let r = try? NSRegularExpression(pattern: pat) else { return nil }
+        for q in pages where q >= 0 && q < texts.count {
+            let ts = texts[q] as NSString
+            // The page's first line is its running header; the heading is further down if it is there at all.
+            let firstLine = ts.lineRange(for: NSRange(location: 0, length: 0))
+            let hits = r.matches(in: texts[q], range: NSRange(location: 0, length: ts.length))
+            let ordered = hits.filter { $0.range.location >= firstLine.location + firstLine.length } + hits.filter { $0.range.location < firstLine.location + firstLine.length }
+            for h in ordered {
+                let line = ts.lineRange(for: h.range)
+                let text = ts.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines)
+                let next = line.location + line.length < ts.length ? ts.substring(with: ts.lineRange(for: NSRange(location: line.location + line.length, length: 0))) : ""
+                guard text.contains(word) || next.contains(word) else { continue }
+                if text.range(of: #"\s\d{1,4}$"#, options: .regularExpression) != nil { continue }
+                return RefTarget(key: RefKey(scope: nil, ns: .statement, number: number), kind: kind, pageIndex: q, labelRange: h.range(at: 1))
+            }
+        }
+        return nil
+    }
+
+    /// Sections and chapters from the printed contents, for books without an outline of their own:
+    /// "I.1 Affine Schemes . . . 7", "III Projective Schemes 91", each found as a heading in the
+    /// text, in order.
+    func sectionsFromContents(_ texts: [String]) {
+        // The contents: a "Contents" line in the front matter and the listing pages right after it.
+        guard let first = (0..<min(40, texts.count)).first(where: { p in
+            texts[p].components(separatedBy: "\n").contains { Self.contentsLine.firstMatch(in: $0.trimmingCharacters(in: .whitespaces), range: NSRange(location: 0, length: ($0.trimmingCharacters(in: .whitespaces) as NSString).length)) != nil }
+        }) else { return }
+        var pages = [first]
+        while let q = pages.last.map({ $0 + 1 }), q < texts.count, listingTokens[q] != nil { pages.append(q) }
+        let entry = Self.re(#"(?<![\w.])((?:[IVX]{1,5}|\d{1,2})(?:\.\d{1,2}){0,3})[ \t]+(?![IVX]{1,5}\.\d)([A-Z][^\n]*?)(?:(?:[ \t]*\.){2,}[ \t]*(\d{1,4})?|[ \t]+(\d{1,4}))?[ \t]*(?=\n|$|[ \t]+(?:[IVX]{1,5}|\d{1,2})\.\d)"#)
+        var entries: [(number: String, title: String, page: Int?)] = []
+        for p in pages {
+            let t = texts[p] as NSString
+            for m in entry.matches(in: texts[p], range: NSRange(location: 0, length: t.length)) {
+                let pr = m.range(at: 3).location != NSNotFound ? m.range(at: 3) : m.range(at: 4)
+                let page = pr.location != NSNotFound ? printedPages[t.substring(with: pr)] : nil
+                entries.append((t.substring(with: m.range(at: 1)), t.substring(with: m.range(at: 2)), page))
+            }
+        }
+        // A number without a point is a chapter when sections are numbered under it ("II" over "II.1").
+        // Numbers without a point are sections only in a contents with no chapters at all, read in
+        // order 1, 2, 3 (a paper); in a book they are sections of a chapter that only its place tells.
+        let dotted = Set(entries.map(\.number).filter { $0.contains(".") }.compactMap { $0.split(separator: ".").first.map(String.init) })
+        let plain = entries.map(\.number).filter { !$0.contains(".") && !dotted.contains($0) }
+        let flat = dotted.isEmpty && !pages.contains { texts[$0].range(of: "chapter", options: .caseInsensitive) != nil }
+            && plain.allSatisfy { Int($0) != nil } && plain.compactMap { Int($0) } == Array(1...max(1, plain.count)).prefix(plain.count).map { $0 }
+        entries = entries.filter { $0.number.contains(".") || dotted.contains($0.number) || flat }
+        var sections: [String: [(target: RefTarget, top: Int)]] = [:]
+        var chapterTops: [String: Int] = [:], tops: [(start: Int, top: Int)] = []
+        var top = -1, last = pages.last! + 1
+        for e in entries {
+            let chapter = !e.number.contains(".") && dotted.contains(e.number)
+            let candidates = e.page.map { [$0, $0 - 1, $0 + 1, $0 - 2] } ?? Array(last..<min(texts.count, last + 60))
+            guard let target = Self.heading(texts, number: e.number, title: e.title, kind: chapter ? "Chapter" : "Section",
+                                            pages: candidates.filter { $0 > pages.last! }) else { continue }
+            if chapter { top += 1; chapterTops[e.number] = top; tops.append((target.pageIndex, top)) }
+            sections[e.number, default: []].append((target, top))
+            last = target.pageIndex
+        }
+        guard sections.count >= 3 else { return }
+        var topOfPage = [Int](repeating: -1, count: texts.count)
+        for (k, e) in tops.enumerated() {
+            let end = k + 1 < tops.count ? tops[k + 1].start : texts.count
+            for q in e.start..<max(e.start, end) { topOfPage[q] = e.top }
+        }
+        sectionTargets = sections
+        self.topOfPage = topOfPage
+        topOfChapter = chapterTops
+    }
+
+    // MARK: Bibliography
+
+    /// The bibliography's entries by key: lines starting "[key]" after the last "References" heading;
+    /// none when a key occurs twice (books whose keys restart for every author).
+    static func bibliography(_ texts: [String]) -> [String: RefTarget] {
+        var found: [String: [RefTarget]] = [:]
+        var inBib = false
+        // The last such heading: the bibliography is at the end; a contents may name it earlier.
+        var lastHead: (page: Int, at: Int)?
+        for (p, text) in texts.enumerated() {
+            let s = text as NSString
+            s.enumerateSubstrings(in: NSRange(location: 0, length: s.length), options: .byLines) { line, r, _, _ in
+                guard let l = line?.trimmingCharacters(in: .whitespaces) else { return }
+                if bibHead.firstMatch(in: l, range: NSRange(location: 0, length: (l as NSString).length)) != nil { lastHead = (p, r.location) }
+            }
+        }
+        guard let head = lastHead else { return [:] }
+        for (p, text) in texts.enumerated() where p >= head.page {
+            let s = text as NSString
+            s.enumerateSubstrings(in: NSRange(location: 0, length: s.length), options: .byLines) { line, r, _, _ in
+                guard let line else { return }
+                let l = line.trimmingCharacters(in: .whitespaces)
+                let lr = NSRange(location: 0, length: (l as NSString).length)
+                if p == head.page && r.location == head.at { inBib = true; return }
+                guard inBib, let m = bibEntry.firstMatch(in: l, range: lr) else { return }
+                let lead = (line as NSString).range(of: "[").location
+                let key = (l as NSString).substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
+                let label = NSRange(location: r.location + lead, length: m.range(at: 1).location + m.range(at: 1).length + 1)
+                found[key, default: []].append(RefTarget(key: RefKey(scope: nil, ns: .statement, number: key), kind: "Citation", pageIndex: p, labelRange: label))
+            }
+        }
+        // A key twice: keys restart for every author ("Nagata [1], [2]"), and none can be told apart.
+        guard found.count >= 2, found.values.allSatisfy({ $0.count == 1 }) else { return [:] }
+        return found.mapValues { $0[0] }
     }
 
     // MARK: Printed pages
@@ -1177,7 +1322,8 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
                 column = []
             }
             // The contents' titles: on the same line before the number, or on the same row to its left.
-            for (r, target) in column {
+            // Only in the front matter: an index entry's title may have several pages.
+            for (r, target) in column where p < max(12, texts.count / 6) {
                 guard let b = box(r) else { continue }
                 let v = s.substring(with: r).lowercased()
                 let line = lines.first { NSLocationInRange(r.location, $0) }!
@@ -1185,13 +1331,18 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
                 if line.location < r.location {
                     var e = r.location
                     while e > line.location, let u = UnicodeScalar(s.character(at: e - 1)), " \t.".unicodeScalars.contains(u) { e -= 1 }
-                    if e > line.location { titles.append(NSRange(location: line.location, length: e - line.location)) }
+                    // A line that holds more than one entry ("2. Examples … 3. Rees algebras … 32", as some
+                    // text layers run a contents together) has no title of its own to give.
+                    // On the same row too: a text layer may put another row's number at a line's end.
+                    let title = NSRange(location: line.location, length: e - line.location)
+                    if e > line.location, let tb = box(title), abs(tb.midY - b.midY) <= b.height * 0.6 { titles.append(title) }
                 } else {
                     for (k, l) in lines.enumerated() where !candLines.contains(k) {
                         guard let lb = boxes[k], lb.maxX < b.minX, abs(lb.midY - b.midY) <= b.height * 0.6 else { continue }
                         titles.append(l)
                     }
                 }
+                titles.removeAll { s.substring(with: $0).range(of: #"\S\s+(?:\d{1,2}|[IVX]{1,5})(?:\.\d{1,2})*\.?\s+[A-Z]"#, options: .regularExpression) != nil }
                 for t in titles {
                     tokens.append(RefToken(pageIndex: p, range: t, text: s.substring(with: t), resolution: .target(.page(v, at: target))))
                 }

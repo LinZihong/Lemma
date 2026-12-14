@@ -802,7 +802,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     private var refGeneration = 0
 
     /// Reads the book's text in the background to learn where its numbered items are stated,
-    /// so ⌘-click on "(II, 5.3)" can go there. Nothing for documents with links of their own.
+    /// so ⌘-click on "(II, 5.3)" can go there. Where the document has a link of its own, the link wins.
     private func buildReferenceIndex() {
         reader.refIndex = nil
         refGeneration += 1

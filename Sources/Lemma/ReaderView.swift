@@ -177,7 +177,8 @@ final class ReaderView: PDFView {
         let idx = t.pageIndex + 1
         let pageName = target.label.map { $0 != "\(idx)" ? "p. \($0)" : "p. \(idx)" } ?? "p. \(idx)"
         let what = ["Paragraph", "Equation", "Display"].contains(t.kind) ? "" : t.kind + " "
-        let place = t.isPage ? "p. \(t.key.number)" : "\(what)\(t.key.number)  ·  \(pageName)"
+        let place = t.isPage ? "p. \(t.key.number)"
+            : t.kind == "Citation" ? "[\(t.key.number)]  ·  \(pageName)" : "\(what)\(t.key.number)  ·  \(pageName)"
         linkPreview.hover(key: key, anchor: anchor, on: page, destination: destination(of: t, on: target),
                           caption: "\(place)  ·  ⌘-click to go, ⌘[ to come back", in: self)
         return true

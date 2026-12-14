@@ -77,7 +77,11 @@ enum RefTest {
             for t in index.tokens(pageIndex: p, text: text) {
                 guard let target = t.target, let sel = pg.selection(for: t.range) else { continue }
                 let rects = sel.selectionsByLine().map { $0.bounds(for: pg) }
-                guard let link = links.first(where: { l in rects.contains { $0.intersects(l.0) } }) else { continue }
+                // The link most of the token lies on (a contents title touches the row above's link too).
+                func overlap(_ l: (CGRect, Int, CGFloat)) -> CGFloat {
+                    rects.reduce(0) { a, r in let i = r.intersection(l.0); return a + (i.isNull ? 0 : i.width * i.height) }
+                }
+                guard let link = links.filter({ overlap($0) > 0 }).max(by: { overlap($0) < overlap($1) }) else { continue }
                 // An anchor at the foot of the page before is the same place (TeX puts it there when
                 // the statement starts a page).
                 let footBefore = link.1 == target.pageIndex - 1 && link.2 < 160
