@@ -152,6 +152,8 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
     private static let pageRef = re(#"(?<![A-Za-z])(?:pp?\.[ \t]?|(?i:pages?)[ \t]+)(\d{1,4})(?!\d|\.\d|[A-Za-z])"#)
     /// Just before "p. 34": a citation ("[AM], p. 81", "Lang, Algebra, 1965, p. 3", "vol. II, p. 220").
     private static let pageCitedBefore = re(#"\]|\b(?:1[5-9]|20)\d{2}[a-z]?\b|(?i:\bvol\b)"#)
+    /// A line that is only "Contents" (or "Table of Contents"): a contents block starts below it.
+    private static let contentsLine = re(#"^(?i:(?:table of )?contents)\.?$"#)
     /// Years, by which a page of references is known.
     private static let year = re(#"\b(?:1[5-9]|20)\d{2}[a-z]?\b"#)
     private static let citedAfter = re(#"^\s*(of|in)\s*(?:\[|(?!(?:Section|Chapter|Appendix|Part|Lemma|Theorem|Proposition|Corollary|Remark|Example|Exercise|Definition)\b)[A-Z][a-z]{2,})"#)
@@ -1090,9 +1092,6 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
                 while e > a, let u = UnicodeScalar(s.character(at: e - 1)), CharacterSet.whitespaces.contains(u) { e -= 1 }
                 if e > a { lines.append(NSRange(location: a, length: e - a)) }
             }
-            guard lines.count >= 8 else { continue }
-            // A page of references ends its lines in other works' pages.
-            if Self.year.numberOfMatches(in: text, range: NSRange(location: 0, length: s.length)) >= 4 { continue }
             // Lines ending in page numbers: 0 after a comma (an index), 1 numbers alone, 2 after a title.
             var cands: [(line: Int, kind: Int, numbers: [NSRange])] = []
             for (k, r) in lines.enumerated() {
@@ -1102,7 +1101,22 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
                 else if let m = alone.firstMatch(in: l, range: lr) { cands.append((k, 1, nums(m.range(at: 1)))) }
                 else if let m = trailing.firstMatch(in: l, range: lr) { cands.append((k, 2, nums(m.range(at: 1)))) }
             }
-            guard cands.count >= 8, cands.count * 10 >= lines.count * 3, let pg = doc.page(at: p) else { continue }
+            // A contents or index page is mostly such lines; a page of references ends its lines
+            // in other works' pages. A paper's contents is a block under a "Contents" line, on a page
+            // that is otherwise text: the entries right below it, up to the first line that is not one.
+            let listingPage = lines.count >= 8 && cands.count >= 8 && cands.count * 10 >= lines.count * 3
+                && Self.year.numberOfMatches(in: text, range: NSRange(location: 0, length: s.length)) < 4
+            if !listingPage {
+                guard let head = lines.firstIndex(where: { Self.contentsLine.firstMatch(in: s.substring(with: $0), range: NSRange(location: 0, length: $0.length)) != nil }) else { continue }
+                var block: [(line: Int, kind: Int, numbers: [NSRange])] = []
+                for c in cands where c.line > head && c.kind != 0 {
+                    guard c.line == head + 1 + block.count else { break }
+                    block.append(c)
+                }
+                guard block.count >= 3 else { continue }
+                cands = block
+            }
+            guard let pg = doc.page(at: p) else { continue }
             func box(_ r: NSRange) -> CGRect? {
                 guard let b = pg.selection(for: r)?.bounds(for: pg), !b.isEmpty else { return nil }
                 return b
