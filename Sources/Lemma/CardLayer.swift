@@ -9,7 +9,7 @@ final class CommentCards {
     private weak var reader: ReaderView?
     private var cards: [ObjectIdentifier: CardView] = [:]
     private var boxes: [ObjectIdentifier: ForeignTextView] = [:]
-    private var stickyIcons: [ObjectIdentifier: StickyIconView] = [:]
+    private var noteIcons: [ObjectIdentifier: NoteIconView] = [:]
     private var linkView: PassageLinkView?
     private var observers: [NSObjectProtocol] = []
     private var layouts: [ObjectIdentifier: (key: String, layout: NoteLayout)] = [:]
@@ -57,9 +57,9 @@ final class CommentCards {
     func reset() {
         cards.values.forEach { $0.removeFromSuperview() }
         boxes.values.forEach { $0.removeFromSuperview() }
-        stickyIcons.values.forEach { $0.removeFromSuperview() }
+        noteIcons.values.forEach { $0.removeFromSuperview() }
         linkView?.removeFromSuperview(); linkView = nil
-        cards = [:]; boxes = [:]; stickyIcons = [:]; layouts = [:]
+        cards = [:]; boxes = [:]; noteIcons = [:]; layouts = [:]
         placementsChanged()
         sync()
     }
@@ -139,17 +139,22 @@ final class CommentCards {
                         continue
                     }
                     guard Comments.hasCard(a) else { continue }
-                    // A sticky note shows PDFKit's own note icon (PDFKit itself draws a jagged bitmap,
-                    // black when the note has no colour); the file is untouched.
-                    if a.type == "Text" {
-                        let f = Comments.stickyIcon(a).applying(map)
-                        if f.intersects(visible) {
-                            let id = ObjectIdentifier(a); seenIcons.insert(id)
-                            let v = stickyIcons[id] ?? { let v = StickyIconView(); host.addSubview(v); stickyIcons[id] = v; return v }()
-                            if v.superview !== host { host.addSubview(v) }
-                            if v.frame != f { v.frame = f }
-                            v.color = Comments.color(a)
+                    // Every note shows the icon Preview shows beside a marked passage with a note, drawn
+                    // by Lemma: PDFKit draws a sticky note as a jagged bitmap (black with no colour), and
+                    // draws its passage icon only on some systems and only after it reloads the note.
+                    // The file is untouched.
+                    let f = (a.type == "Text" ? Comments.stickyIcon(a) : Comments.passageIcon(a)).applying(map)
+                    if f.intersects(visible) {
+                        let id = ObjectIdentifier(a); seenIcons.insert(id)
+                        let v = noteIcons[id] ?? NoteIconView()
+                        noteIcons[id] = v
+                        // Under every open card, as PDFKit's icon is (a card over its icon hides it).
+                        if v.superview !== host {
+                            if let card = host.subviews.first(where: { $0 is CardView }) { host.addSubview(v, positioned: .below, relativeTo: card) }
+                            else { host.addSubview(v) }
                         }
+                        if v.frame != f { v.frame = f }
+                        v.color = Comments.color(a)
                     }
                     guard isOpen(a), a !== editing else { continue }
                     let r = cardRect(for: a, page: page)
@@ -188,9 +193,31 @@ final class CommentCards {
         }
         folding = folding.filter { $0.value.superview != nil }
         for (id, v) in boxes where !seen.contains(id) { v.removeFromSuperview(); boxes[id] = nil }
-        for (id, v) in stickyIcons where !seenIcons.contains(id) { v.removeFromSuperview(); stickyIcons[id] = nil }
+        for (id, v) in noteIcons where !seenIcons.contains(id) { v.removeFromSuperview(); noteIcons[id] = nil }
+        hideNativeIcons()
         syncLink()
         onSync?()
+    }
+
+    /// PDFKit's own icon for a passage with a note (a private image view, which some systems never
+    /// add) gives way to Lemma's, drawn in the same place, so there is never a second one. Its icon
+    /// for a highlight with an empty note of another app's (no card, so no icon of Lemma's) stays.
+    static let debugNoNativeIcons = ProcessInfo.processInfo.environment["LEMMA_DEBUG_NO_NATIVE_ICONS"] != nil
+    func hideNativeIcons() {
+        guard let reader else { return }
+        let host = reader.pageLayer
+        let mine = noteIcons.values.map { host.convert($0.frame, to: nil).insetBy(dx: -4, dy: -4) }
+        func walk(_ v: NSView) {
+            for s in v.subviews {
+                if s is NoteIconView || s is CardView { continue }
+                if NSStringFromClass(type(of: s)).contains("CursorManagingImageView") {
+                    let r = s.convert(s.bounds, to: nil)
+                    let hide = CommentCards.debugNoNativeIcons || mine.contains { $0.intersects(r) }
+                    if s.isHidden != hide { s.isHidden = hide }
+                } else { walk(s) }
+            }
+        }
+        walk(reader)
     }
 
     /// The selected comment's passage gets a connector to its card when the card has been
@@ -215,17 +242,17 @@ final class CommentCards {
     }
 }
 
-/// A sticky note's icon: exactly PDFKit's note icon beside a highlight with a note (the one
-/// Preview shows), drawn the way PDFKit draws it: the `text.bubble.fill` symbol in palette
+/// A note's icon, for a sticky note and beside a marked passage: exactly PDFKit's note icon beside
+/// a highlight with a note (the one Preview shows), drawn the way PDFKit draws it: the `text.bubble.fill` symbol in palette
 /// rendering, dark rules on the note's colour, scaled into a 16 pt square.
-final class StickyIconView: NSView {
-    var color: NoteColor = .yellow { didSet { if color != oldValue { image.image = StickyIconView.icon(color) } } }
+final class NoteIconView: NSView {
+    var color: NoteColor = .yellow { didSet { if color != oldValue { image.image = NoteIconView.icon(color) } } }
     private let image = NSImageView()
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         image.imageScaling = .scaleProportionallyUpOrDown
-        image.image = StickyIconView.icon(color)
+        image.image = NoteIconView.icon(color)
         image.autoresizingMask = [.width, .height]
         image.frame = bounds
         addSubview(image)

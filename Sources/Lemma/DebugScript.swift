@@ -156,10 +156,11 @@ enum SelfTest {
             wc.commitEditing()
             print("empty new note discarded: \(comments().count == before)")
         }))
-        // A bare highlight given a note afterwards ("Add Note to Highlight") shows PDFKit's note icon.
+        // A bare highlight given a note afterwards ("Add Note to Highlight") shows the note icon.
         var bare: PDFAnnotation?
         func nativeIcons(_ v: NSView) -> [NSView] {
-            v.subviews.flatMap { s in NSStringFromClass(type(of: s)).contains("CursorManagingImageView") && !s.isHidden ? [s] : nativeIcons(s) }
+            // The note icons on screen: Lemma's, and any of PDFKit's still showing.
+            v.subviews.flatMap { s in (s is NoteIconView || NSStringFromClass(type(of: s)).contains("CursorManagingImageView")) && !s.isHidden ? [s] : nativeIcons(s) }
         }
         steps.append((0.3, {
             guard let wc = wc(), let page = wc.reader.document?.page(at: 0),
@@ -167,7 +168,7 @@ enum SelfTest {
             wc.reader.setCurrentSelection(sel, animate: false)
             wc.highlightSelection(nil)
             bare = page.annotations.last { $0.type == "Highlight" && ($0.contents ?? "").isEmpty }
-            print("bare highlight made: \(bare != nil), native icons now \(nativeIcons(wc.reader).count)")
+            print("bare highlight made: \(bare != nil), icons now \(nativeIcons(wc.reader).count)")
             // Right-click on it: Lemma's items only, none of PDFKit's (its note is a popup Lemma doesn't show).
             guard let h = bare, let line = Comments.lineRects(of: h).first, let win = wc.window else { return }
             let at = wc.reader.convert(wc.reader.convert(CGPoint(x: line.midX, y: line.midY), from: page), to: nil)
@@ -190,7 +191,7 @@ enum SelfTest {
             guard let wc = wc(), let h = bare, let page = h.page else { return }
             let want = wc.reader.convert(wc.reader.convert(Comments.passageIcon(h), from: page), to: nil)
             let icons = nativeIcons(wc.reader).map { $0.convert($0.bounds, to: nil) }
-            print("note added to bare highlight: contents set \(!(h.contents ?? "").isEmpty), native icon at its place \(icons.contains { $0.insetBy(dx: -4, dy: -4).intersects(want) }) (icons \(icons.count))")
+            print("note added to bare highlight: contents set \(!(h.contents ?? "").isEmpty), icon at its place \(icons.contains { $0.insetBy(dx: -4, dy: -4).intersects(want) }) (icons \(icons.count))")
             snap("05b-note-on-highlight")
         }))
         steps.append((0.2, {
@@ -385,10 +386,15 @@ enum SelfTest {
                 print("click sticky icon -> open \(wc.isOpen(st)); annotations added by PDFKit: \(sp.annotations.count - before)")
             }
         }))
-        // Real clicks on PDFKit's own note icon view, posted to the window (through hit-testing).
+        // Real clicks on the note icon on screen (Lemma's, or PDFKit's where it still shows), posted to the window (through hit-testing).
         func iconViews(_ wc: DocumentWindowController) -> [NSView] {
             var icons: [NSView] = []
-            func walk(_ v: NSView) { for s in v.subviews { if NSStringFromClass(type(of: s)).contains("CursorManagingImageView") { icons.append(s) }; walk(s) } }
+            func walk(_ v: NSView) {
+                for s in v.subviews {
+                    if (s is NoteIconView || NSStringFromClass(type(of: s)).contains("CursorManagingImageView")) && !s.isHidden { icons.append(s) }
+                    walk(s)
+                }
+            }
             walk(wc.reader)
             return icons
         }
@@ -399,8 +405,16 @@ enum SelfTest {
                                                    windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1)!, atStart: false)
             }
         }
+        /// The icon view of the first commented highlight (the one nearest where its icon belongs).
+        func highlightIcon(_ wc: DocumentWindowController) -> NSView? {
+            guard let hl = comments().first(where: { $0.type == "Highlight" }), let page = hl.page,
+                  let est = wc.reader.cards.iconRect(for: hl) else { return nil }
+            let e = wc.reader.convert(wc.reader.convert(est, from: page), to: nil)
+            func d(_ v: NSView) -> CGFloat { let r = v.convert(v.bounds, to: nil); return hypot(r.midX - e.midX, r.midY - e.midY) }
+            return iconViews(wc).filter { d($0) < 12 }.min { d($0) < d($1) }
+        }
         func iconCenter(_ wc: DocumentWindowController) -> CGPoint? {
-            guard let icon = iconViews(wc).first else { return nil }
+            guard let icon = highlightIcon(wc) else { return nil }
             return icon.convert(CGPoint(x: icon.bounds.midX, y: icon.bounds.midY), to: nil)
         }
         var history: [Bool] = []
@@ -410,8 +424,8 @@ enum SelfTest {
             guard let wc = wc(), let hl = comments().first(where: { $0.type == "Highlight" }), let page = hl.page else { return }
             wc.closeAll(nil)
             let icons = iconViews(wc)
-            print("PDFKit note icon views: \(icons.count)")
-            if let icon = icons.first, let est = wc.reader.cards.iconRect(for: hl) {
+            print("note icon views on screen: \(icons.count)")
+            if let icon = highlightIcon(wc), let est = wc.reader.cards.iconRect(for: hl) {
                 let r = wc.reader.convert(wc.reader.convert(icon.convert(icon.bounds, to: nil), from: nil), to: page)
                 print(String(format: "icon view in page space %.1f,%.1f %.1fx%.1f; estimated %.1f,%.1f %.1fx%.1f",
                              r.minX, r.minY, r.width, r.height, est.minX, est.minY, est.width, est.height))
@@ -776,6 +790,76 @@ enum SelfTest {
                 steps.append((0.6, { report("after \(k)") }))
             }
             steps.append((0.2, { exit(0) }))
+        }
+
+        // LEMMA_SELFTEST_FRESHNOTE=<phrase>: on a file with no notes, select the phrase, add a note
+        // to it the way a reader does (Note button), and report whether PDFKit's icon shows.
+        if let phrase = ProcessInfo.processInfo.environment["LEMMA_SELFTEST_FRESHNOTE"] {
+            steps = Array(steps[..<openSteps])
+            // Every icon on screen: Lemma's and any of PDFKit's still showing.
+            func icons(_ wc: DocumentWindowController) -> [CGRect] {
+                func walk(_ v: NSView) -> [NSView] {
+                    v.subviews.flatMap { s in (s is NoteIconView || NSStringFromClass(type(of: s)).contains("CursorManagingImageView")) && !s.isHidden && s.alphaValue > 0 ? [s] : walk(s) }
+                }
+                return walk(wc.reader).map { $0.convert($0.bounds, to: nil) }
+            }
+            func report(_ label: String) {
+                guard let wc = wc(), let doc = wc.reader.document else { return }
+                let shown = icons(wc)
+                for i in 0..<doc.pageCount { for a in doc.page(at: i)!.annotations where a.type != "Link" {
+                    var line = "\(label) p\(i) \(a.type ?? "?") contents=\(a.contents.map { "\"\($0.prefix(20))\"" } ?? "nil") popup=\(a.popup != nil)"
+                    if Comments.markupTypes.contains(a.type ?? ""), let page = a.page {
+                        let want = wc.reader.convert(wc.reader.convert(Comments.passageIcon(a), from: page), to: nil)
+                        line += " open=\(wc.isOpen(a)) iconShown=\(shown.contains { $0.insetBy(dx: -4, dy: -4).intersects(want) })"
+                    }
+                    print(line)
+                } }
+                print("\(label): \(shown.count) icons on screen \(shown)")
+            }
+            steps.append((0.3, {
+                guard let wc = wc(), let doc = wc.reader.document, let sel = doc.findString(phrase, withOptions: [.caseInsensitive]).first
+                else { print("phrase not found"); return }
+                wc.reader.setCurrentSelection(sel, animate: false)
+                wc.addComment(nil)
+                wc.debugType("note?")
+            }))
+            steps.append((0.3, { report("editing") }))
+            steps.append((0.3, { wc()?.commitEditing() }))
+            steps.append((0.6, { report("committed"); snap("fresh-1-committed") }))
+            steps.append((0.3, { wc()?.reader.select(nil) }))
+            steps.append((0.6, { report("deselected"); snap("fresh-2-deselected") }))
+            // Clicks on the icon (posted to the window, through hit-testing) close and reopen the card.
+            func clickIcon() {
+                guard let wc = wc(), let w = wc.window, let a = wc.reader.document?.page(at: 0)?.annotations.first(where: Comments.hasCard),
+                      let page = a.page else { return }
+                let r = wc.reader.convert(wc.reader.convert(Comments.passageIcon(a), from: page), to: nil)
+                for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    NSApp.postEvent(NSEvent.mouseEvent(with: t, location: CGPoint(x: r.midX, y: r.midY), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                       windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
+                }
+            }
+            steps.append((0.3, { clickIcon() }))
+            steps.append((0.6, { report("clicked once"); snap("fresh-3-clicked") }))
+            steps.append((0.3, { clickIcon() }))
+            steps.append((0.6, { report("clicked twice") }))
+            // A second note: highlight first, then "Add Note to Highlight".
+            steps.append((0.3, {
+                guard let wc = wc(), let doc = wc.reader.document, let sel = doc.findString("a phrase and add a note", withOptions: []).first else { return }
+                wc.reader.setCurrentSelection(sel, animate: false)
+                wc.highlightSelection(nil)
+                guard let h = sel.pages.first?.annotations.last(where: { $0.type == "Highlight" && !Comments.hasCard($0) }) else { return }
+                wc.beginEditing(h, isNew: false)
+                wc.debugType("second")
+            }))
+            steps.append((0.3, { wc()?.commitEditing(); wc()?.reader.select(nil) }))
+            steps.append((0.6, { report("second note"); snap("fresh-4-second") }))
+            // The file as other readers get it (Preview, Acrobat): a copy saved the ordinary way.
+            steps.append((0.2, {
+                guard let d = wc()?.document as? NSDocument else { exit(0) }
+                d.save(to: out.appendingPathComponent("saved.pdf"), ofType: "com.adobe.pdf", for: .saveToOperation) { err in
+                    print("saved copy", err.map { "\($0)" } ?? "ok"); exit(0)
+                }
+            }))
         }
 
         // Each step runs its delay after the previous one finished (slow steps never bunch the rest).

@@ -625,14 +625,16 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         notesChanged()
     }
 
-    /// PDFKit draws its note icon for a highlight with text only when it (re)loads the
-    /// annotation, so re-add it after its text appears or goes away.
+    /// PDFKit's view of a highlight (its popup, its note icon) follows the note's text only when
+    /// it (re)loads the annotation, so re-add it after its text appears or goes away.
     private func refreshNative(_ a: PDFAnnotation) {
         guard let page = a.page, a.type != "Text" else { return }
         let wasSelected = reader.selectedComment === a
         page.removeAnnotation(a)
         page.addAnnotation(a)
         if wasSelected { reader.select(a) }
+        // Where PDFKit then adds an icon of its own, Lemma's (already there) stays the only one.
+        DispatchQueue.main.async { [weak self] in self?.reader.cards.hideNativeIcons() }
     }
 
     private func setColor(_ color: NoteColor, of a: PDFAnnotation, undoable: Bool = true) {
