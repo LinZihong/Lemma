@@ -504,8 +504,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         }
         ed.onColor = { [weak self, weak a] c in
             guard let self, let a else { return }
-            self.setColor(c, of: a, undoable: !isNew)
-            if isNew { Settings.noteColor = c }
+            self.setColor(c, of: a, undoable: !isNew) // the default colour is only changed in Settings
         }
         ed.onResize = { [weak self] in self?.positionEditor() }
         editor = ed
@@ -654,10 +653,12 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         notesChanged()
     }
 
-    @objc func highlightSelection(_ sender: Any?) {
+    @objc func highlightSelection(_ sender: Any?) { highlightSelection(color: Settings.noteColor) }
+
+    func highlightSelection(color: NoteColor) {
         if refuseIfReadOnly() { return }
         guard let sel = reader.currentSelection, !(sel.string ?? "").isEmpty, let page = sel.pages.first,
-              let h = Comments.makeHighlight(for: sel, on: page, color: Settings.noteColor) else { NSSound.beep(); return }
+              let h = Comments.makeHighlight(for: sel, on: page, color: color) else { NSSound.beep(); return }
         reader.clearSelection()
         insert([(h, page)], action: "Highlight")
     }
@@ -740,18 +741,25 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     /// Back is about references: it appears once you have followed a link in the paper.
     func readerWillFollowLink(_ view: ReaderView) { trail.departing() }
 
-    /// A "Color" submenu for a note or highlight, with Lemma's colours (undoable).
-    private func colorMenu(for a: PDFAnnotation) -> NSMenuItem {
-        let colorItem = NSMenuItem(title: "Color", action: nil, keyEquivalent: "")
-        let colors = NSMenu()
-        for c in NoteColor.allCases {
-            let it = ClosureMenuItem(title: c.title) { [weak self] in self?.setColor(c, of: a) }
-            it.image = Swatch.image(c, diameter: 10)
-            it.state = c == Comments.color(a) ? .on : .off
-            colors.addItem(it)
+    /// Lemma's colours as one row of dots in the menu itself (as Finder shows tags), under a small
+    /// heading: one click picks, with no submenu. `marked` is shown as the current colour.
+    private func colorRow(_ title: String, marked: NoteColor?, pick: @escaping (NoteColor) -> Void) -> [NSMenuItem] {
+        let colors = NoteColor.allCases
+        let palette = NSMenu.palette(colors: colors.map(\.accent), titles: colors.map(\.title)) { menu in
+            guard let item = menu.selectedItems.first, let i = menu.items.firstIndex(of: item),
+                  colors[i] != marked else { return }
+            pick(colors[i])
         }
-        colorItem.submenu = colors
-        return colorItem
+        palette.selectionMode = .selectOne
+        if let marked, let i = colors.firstIndex(of: marked) { palette.items[i].state = .on }
+        let row = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        row.submenu = palette
+        return [NSMenuItem.sectionHeader(title: title), row]
+    }
+
+    /// The colour of a note or highlight, changed in one click (undoable).
+    private func colorRow(for a: PDFAnnotation) -> [NSMenuItem] {
+        colorRow("Color", marked: Comments.color(a)) { [weak self] c in self?.setColor(c, of: a) }
     }
 
     func readerContextMenu(_ view: ReaderView, for comment: PDFAnnotation?, at point: CGPoint, on page: PDFPage?) -> [NSMenuItem] {
@@ -760,7 +768,6 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             var items: [NSMenuItem] = []
             items.append(ClosureMenuItem(title: isOpen(a) ? "Close Note" : "Open Note") { [weak self] in self?.reader(view, toggle: a) })
             items.append(ClosureMenuItem(title: "Edit Note") { [weak self] in self?.beginEditing(a, isNew: false) })
-            items.append(colorMenu(for: a))
             items.append(ClosureMenuItem(title: "Copy LaTeX Source") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(Comments.source(a), forType: .string)
@@ -770,6 +777,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                     self?.moveCard(a, to: nil, from: Comments.cardTopLeft(a))
                 })
             }
+            items.append(.separator())
+            items += colorRow(for: a)
             items.append(.separator())
             if a.type != "Text" {
                 items.append(ClosureMenuItem(title: "Remove Note, Keep Highlight") { [weak self] in self?.removeNote(from: a) })
@@ -784,7 +793,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             && Comments.lineRects(of: $0).contains { $0.contains(point) } }) }
         if let sel = reader.currentSelection, !(sel.string ?? "").isEmpty {
             items.append(ClosureMenuItem(title: "Add Note to Selection") { [weak self] in self?.addComment(nil) })
-            items.append(ClosureMenuItem(title: "Highlight") { [weak self] in self?.highlightSelection(nil) })
+            // Highlight in the colour clicked (the default colour stays as set in Settings).
+            items += colorRow("Highlight", marked: nil) { [weak self] c in self?.highlightSelection(color: c) }
         } else if let page, bare == nil {
             items.append(ClosureMenuItem(title: "Add Note Here") { [weak self] in
                 self?.reader(view, placeCommentAt: point, on: page)
@@ -793,7 +803,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         // A bare highlight: add a note to it, or remove it.
         if let page, let hl = bare {
             items.append(ClosureMenuItem(title: "Add Note to Highlight") { [weak self] in self?.beginEditing(hl, isNew: false) })
-            items.append(colorMenu(for: hl))
+            items += colorRow(for: hl)
             items.append(ClosureMenuItem(title: "Remove Highlight") { [weak self] in self?.remove([(hl, page)], action: "Remove Highlight") })
         }
         return items
