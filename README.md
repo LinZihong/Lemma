@@ -121,4 +121,10 @@ The **Notes** sidebar lists every note in reading order, typeset, with a filter.
 
 ## Credits
 
-Math is typeset by [MathJax](https://www.mathjax.org) 3.2.2 running in JavaScriptCore and drawn as outlines. Latin Modern is bundled under the GUST Font License; the other note fonts come with macOS.
+Math is typeset by [MathJax](https://www.mathjax.org) 3.2.2 running in JavaScriptCore and drawn as outlines (Apache License 2.0). Latin Modern is bundled under the GUST Font License; the other note fonts come with macOS. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+## License
+
+Copyright © 2026 Zihong Lin.
+
+Lemma is free software: you can redistribute it and/or modify it under the terms of the [GNU General Public License](LICENSE), version 3 or (at your option) any later version. It is distributed in the hope that it will be useful, but without any warranty; see the license for details.

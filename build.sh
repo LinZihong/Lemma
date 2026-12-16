@@ -11,6 +11,9 @@ cp "$BIN" "$APP/Contents/MacOS/Lemma"
 cp Info.plist "$APP/Contents/Info.plist"
 cp Resources/lemma-mathjax.js "$APP/Contents/Resources/"
 cp Resources/Fonts/* "$APP/Contents/Resources/Fonts/"
+# The licenses travel with the app.
+mkdir -p "$APP/Contents/Resources/Licenses"
+cp LICENSE THIRD-PARTY-NOTICES.md LICENSES/Apache-2.0.txt "$APP/Contents/Resources/Licenses/"
 # The icon is drawn by tools/make-icon.swift (redrawn when the script changes). 16 and 32 px
 # come from its simplified "small" master; larger sizes from the full drawing.
 if [ ! -f build.noindex/AppIcon.icns ] || [ tools/make-icon.swift -nt build.noindex/AppIcon.icns ]; then

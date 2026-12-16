@@ -1,8 +1,8 @@
 #!/bin/zsh
 # Waits until the screen is unlocked, then runs the self-test in a visible window and
-# screenshots the real window at every snapshot step into $1 (default scratch t2).
+# screenshots the real window at every snapshot step into $1 (default $TMPDIR/lemma-realshots).
 cd "$(dirname "$0")/.."
-OUT=${1:-/private/tmp/claude-502/s/573804578806/scratchpad/t2}
+OUT=${1:-${TMPDIR:-/tmp}/lemma-realshots}
 locked() { swift -e 'import CoreGraphics; let d = CGSessionCopyCurrentDictionary() as? [String: Any]; print((d?["CGSSessionScreenIsLocked"] as? Int) ?? 0)' 2>/dev/null; }
 for i in {1..110}; do [[ "$(locked)" == "0" ]] && break; sleep 30; done
 [[ "$(locked)" == "0" ]] || { echo "still locked; gave up"; exit 1; }
