@@ -689,10 +689,14 @@ final class LinkPreviewController: NSObject, NSPopoverDelegate {
     }
 
     /// Renders a band of the target page starting just above the destination.
-    static func render(_ dest: PDFDestination, on page: PDFPage) -> NSImage? {
+    /// `fromText`: never start above the page's first line, so a place at the top of a page
+    /// shows its text, not the empty margin.
+    static func render(_ dest: PDFDestination, on page: PDFPage, fromText: Bool = false) -> NSImage? {
         let box = page.bounds(for: .cropBox)
-        let textBox = (page.string?.isEmpty == false) ? contentBounds(page) ?? box : box
-        let top = dest.point.y.isFinite && dest.point.y < 10_000 ? min(dest.point.y + 14, box.maxY) : box.maxY
+        let text = (page.string?.isEmpty == false) ? contentBounds(page) : nil
+        let textBox = text ?? box
+        var top = dest.point.y.isFinite && dest.point.y < 10_000 ? min(dest.point.y + 14, box.maxY) : box.maxY
+        if fromText, let text { top = min(top, text.maxY + 8) }
         let height: CGFloat = 150
         let region = CGRect(x: textBox.minX - 6, y: max(box.minY, top - height), width: textBox.width + 12, height: height)
         let width: CGFloat = 460

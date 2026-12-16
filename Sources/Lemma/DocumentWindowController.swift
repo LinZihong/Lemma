@@ -161,6 +161,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         reader.cards.reset()
         navigator.attach(reader)
         pageChanged()
+        placeWindow()
         restorePosition()
     }
 
@@ -369,19 +370,50 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     private var positionKey: String? { lemmaDocument?.fileURL.map { "pos:" + $0.standardizedFileURL.path } }
 
+    /// What was saved for this book: page, zoom and window.
+    private var savedPosition: [String: Any]? {
+        positionKey.flatMap { (UserDefaults.standard.dictionary(forKey: "positions") ?? [:])[$0] as? [String: Any] }
+    }
+
     private func savePosition() {
         guard let key = positionKey, let doc = reader.document, let page = reader.currentPage else { return }
         var info: [String: Any] = ["page": doc.index(for: page), "auto": reader.autoScales, "scale": reader.scaleFactor]
         if let dest = reader.currentDestination { info["y"] = dest.point.y }
+        // The window as it was last used; in full screen, the window it had before.
+        if let window, !window.styleMask.contains(.fullScreen) { info["frame"] = NSStringFromRect(window.frame) }
+        else if let old = savedPosition?["frame"] { info["frame"] = old }
         var all = UserDefaults.standard.dictionary(forKey: "positions") ?? [:]
         all[key] = info
         if all.count > 300 { all.removeValue(forKey: all.keys.first!) }
         UserDefaults.standard.set(all, forKey: "positions")
     }
 
+    private var windowPlaced = false
+
+    /// A book opens in the window it had last time (size and place), as in Preview, if that is
+    /// still on a screen. A new window is set a step below and to the right of the frontmost
+    /// one rather than over it, as is one whose saved place would cover another exactly.
+    private func placeWindow() {
+        guard !windowPlaced, let window else { return }
+        windowPlaced = true
+        if let saved = (savedPosition?["frame"] as? String).map(NSRectFromString),
+           saved.width >= window.minSize.width, saved.height >= window.minSize.height,
+           NSScreen.screens.contains(where: { let i = $0.visibleFrame.intersection(saved); return i.width > 200 && i.height > 200 }) {
+            window.setFrame(saved, display: false)
+        }
+        guard !Settings.openInTabs else { return }
+        let others = NSApp.orderedWindows.filter { $0 !== window && $0.isVisible && !$0.isMiniaturized && $0.windowController is DocumentWindowController }
+        guard let front = others.first else { return }
+        let top = NSPoint(x: window.frame.minX, y: window.frame.maxY)
+        let covers = others.contains { abs($0.frame.minX - top.x) < 4 && abs($0.frame.maxY - top.y) < 4 }
+        guard savedPosition?["frame"] == nil || covers else { return }
+        // Two calls: the first returns the point one step on from the front window's corner.
+        let next = window.cascadeTopLeft(from: NSPoint(x: front.frame.minX, y: front.frame.maxY))
+        window.cascadeTopLeft(from: next)
+    }
+
     private func restorePosition() {
-        guard let key = positionKey,
-              let info = (UserDefaults.standard.dictionary(forKey: "positions") ?? [:])[key] as? [String: Any],
+        guard let info = savedPosition,
               let doc = reader.document, let idx = info["page"] as? Int, idx < doc.pageCount,
               let page = doc.page(at: idx) else { return }
         DispatchQueue.main.async { [self] in

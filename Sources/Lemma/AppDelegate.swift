@@ -230,12 +230,18 @@ enum MainMenu {
     }
 }
 
-/// Go ▸ Recent Places: the Back list of the front window, newest first.
+/// Go ▸ Recent Places: the Back list of the front window, newest first. The highlighted place is
+/// previewed beside the menu, as a link is.
 final class RecentPlacesMenu: NSObject, NSMenuDelegate {
     static let shared = RecentPlacesMenu()
+    private weak var wc: DocumentWindowController?
+    private let preview = PlacePreviewPanel()
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        guard let wc = NSApp.mainWindow?.windowController as? DocumentWindowController, !wc.trail.back.isEmpty else {
+        wc = (NSApp.mainWindow?.windowController as? DocumentWindowController)
+            ?? NSApp.orderedWindows.lazy.compactMap { $0.windowController as? DocumentWindowController }.first
+        guard let wc, !wc.trail.back.isEmpty else {
             let none = NSMenuItem(title: "No Places Yet", action: nil, keyEquivalent: "")
             none.isEnabled = false
             menu.addItem(none)
@@ -248,5 +254,101 @@ final class RecentPlacesMenu: NSObject, NSMenuDelegate {
             item.target = wc
             menu.addItem(item)
         }
+    }
+
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        guard let item, item.action == #selector(DocumentWindowController.goToTrailPlace(_:)), let wc,
+              item.tag < wc.trail.back.count, let doc = wc.reader.document else { preview.hide(); return }
+        let p = wc.trail.back[item.tag]
+        guard let page = doc.page(at: p.page) else { preview.hide(); return }
+        preview.show(PDFDestination(page: page, at: p.point), on: page, caption: p.label, beside: menu)
+    }
+
+    func menuDidClose(_ menu: NSMenu) { preview.hide() }
+}
+
+/// A page preview floating beside an open menu (menus have no views of their own to anchor a
+/// popover to): to its right where there is room, otherwise to its left.
+final class PlacePreviewPanel {
+    private var panel: NSPanel?
+
+    func show(_ dest: PDFDestination, on page: PDFPage, caption: String, beside menu: NSMenu) {
+        guard let image = LinkPreviewController.render(dest, on: page, fromText: true) else { hide(); return }
+        let panel = self.panel ?? make()
+        self.panel = panel
+        guard let effect = panel.contentView as? NSVisualEffectView,
+              let stack = effect.subviews.first as? NSStackView,
+              let iv = stack.views.first as? NSImageView, let label = stack.views.last as? NSTextField else { return }
+        iv.image = image
+        let idx = (page.document?.index(for: page) ?? 0) + 1
+        let pageName = page.label.map { $0 != "\(idx)" ? "Page \($0)" : "Page \(idx)" } ?? "Page \(idx)"
+        label.stringValue = (caption.isEmpty ? pageName : caption) + "  ·  click to go back here"
+        let size = stack.fittingSize
+        let mouse = NSEvent.mouseLocation
+        let menuFrame = PlacePreviewPanel.openMenuFrame(containing: mouse) ?? NSRect(x: mouse.x - menu.size.width / 2, y: mouse.y - menu.size.height, width: menu.size.width, height: menu.size.height)
+        let screen = NSScreen.screens.first { $0.frame.intersects(menuFrame) }?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
+        var x = menuFrame.maxX + 6
+        if x + size.width > screen.maxX { x = menuFrame.minX - 6 - size.width }
+        // Its top level with the highlighted item, kept on the screen.
+        let y = min(max(mouse.y + 14 - size.height, screen.minY), screen.maxY - size.height)
+        panel.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
+        panel.orderFrontRegardless()
+    }
+
+    func hide() { panel?.orderOut(nil) }
+
+    private func make() -> NSPanel {
+        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        panel.isFloatingPanel = true
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = true
+        panel.ignoresMouseEvents = true
+        let effect = NSVisualEffectView()
+        effect.material = .popover
+        effect.state = .active
+        effect.wantsLayer = true
+        effect.layer?.cornerRadius = 10
+        effect.layer?.masksToBounds = true
+        let iv = NSImageView()
+        iv.imageScaling = .scaleNone
+        iv.wantsLayer = true
+        iv.layer?.cornerRadius = 6
+        iv.layer?.masksToBounds = true
+        let label = NSTextField(labelWithString: "")
+        label.font = .systemFont(ofSize: 10.5, weight: .medium)
+        label.textColor = .secondaryLabelColor
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let stack = NSStackView(views: [iv, label])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        stack.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 8, right: 10)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        effect.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: effect.leadingAnchor), stack.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: effect.topAnchor), stack.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
+        ])
+        panel.contentView = effect
+        return panel
+    }
+
+    /// The frame of this app's open menu under the pointer (the submenu being looked at), from the
+    /// window server, in Cocoa's coordinates.
+    static func openMenuFrame(containing point: NSPoint) -> NSRect? {
+        let pid = Int(ProcessInfo.processInfo.processIdentifier)
+        let level = Int(CGWindowLevelForKey(.popUpMenuWindow))
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]],
+              let primary = NSScreen.screens.first?.frame else { return nil }
+        let menus: [NSRect] = list.compactMap { w in
+            guard (w[kCGWindowOwnerPID as String] as? Int) == pid, (w[kCGWindowLayer as String] as? Int) == level,
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat],
+                  let x = b["X"], let y = b["Y"], let wd = b["Width"], let h = b["Height"] else { return nil }
+            return NSRect(x: x, y: primary.maxY - y - h, width: wd, height: h)
+        }
+        return menus.first { $0.contains(point) } ?? menus.last
     }
 }

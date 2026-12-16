@@ -30,11 +30,20 @@ final class ReferenceListController: NSWindowController, NSTableViewDataSource, 
         let result: String
         let category: Category
         let reason: String?   // for those not followed
+        /// The target a reference leads to; for a row of what was found, the target itself.
+        var target: String? = nil
+        /// A row of what was found in the book (a target), not a reference.
+        var isFound = false
         var jumps: Bool { category != .notFollowed }
     }
 
+    /// The kinds of target that can be listed: page numbers are a mapping, not a list.
+    static let listable: [Category] = [.statements, .equations, .sections, .bibliography]
+
     private weak var reader: ReaderView?
     private var rows: [Row] = []
+    /// What was found in the book, with how many references lead to each.
+    private var found: [Row] = []
     private var shown: [Row] = []
     private var generation = 0
     private var overview = NSGridView()
@@ -42,6 +51,9 @@ final class ReferenceListController: NSWindowController, NSTableViewDataSource, 
     private let status = NSTextField(labelWithString: "")
     private let table = NSTableView()
     private let filter = NSPopUpButton()
+    /// Which list: the references in the text, or what they can lead to in the book.
+    private let mode = NSSegmentedControl(labels: ["References", "In the book"], trackingMode: .selectOne, target: nil, action: nil)
+    private var listingBook: Bool { mode.selectedSegment == 1 }
     private let search = NSSearchField()
 
     init(reader: ReaderView) {
@@ -61,7 +73,11 @@ final class ReferenceListController: NSWindowController, NSTableViewDataSource, 
         status.font = .systemFont(ofSize: 11)
         status.textColor = .secondaryLabelColor
 
-        filter.addItems(withTitles: ["All references"] + Category.allCases.map(\.title))
+        mode.selectedSegment = 0
+        mode.target = self
+        mode.action = #selector(modeChanged)
+        mode.toolTip = "References: the places in the text that point somewhere. In the book: the statements, equations, sections and bibliography entries they can lead to."
+        fillFilter()
         filter.target = self
         filter.action = #selector(refilter)
         search.placeholderString = "Search"
@@ -86,7 +102,7 @@ final class ReferenceListController: NSWindowController, NSTableViewDataSource, 
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
 
-        let bar = NSStackView(views: [filter, NSView(), search])
+        let bar = NSStackView(views: [mode, filter, NSView(), search])
         search.widthAnchor.constraint(equalToConstant: 200).isActive = true
         let box = NSBox()
         box.boxType = .custom
@@ -139,6 +155,7 @@ final class ReferenceListController: NSWindowController, NSTableViewDataSource, 
         generation += 1
         let gen = generation
         rows = []
+        found = []
         refilter()
         window?.title = "Detected References — " + (fileURL?.deletingPathExtension().lastPathComponent ?? "Document")
         guard let index = reader.refIndex, let url = fileURL else {
@@ -152,13 +169,32 @@ final class ReferenceListController: NSWindowController, NSTableViewDataSource, 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let doc = PDFDocument(url: url) else { return }
             let found = Self.rows(of: doc, index: index)
+            let targets = Self.foundRows(in: doc, index: index, references: found)
             DispatchQueue.main.async {
                 guard let self, self.generation == gen else { return }
                 self.rows = found
+                self.found = targets
                 self.fillOverview(index: index)
                 self.status.stringValue = "\(found.filter(\.jumps).count) references jump, \(found.filter { !$0.jumps }.count) are not followed. Where the document has links of its own, those are used instead and not listed here."
                 self.refilter()
+                if ProcessInfo.processInfo.environment["LEMMA_REFS_DUMP"] != nil { self.dump(index: index) }
             }
+        }
+    }
+
+    /// LEMMA_REFS_DUMP=1 (with LEMMA_SHOW_REFERENCES=1): what the window lists, printed once filled.
+    private func dump(index: RefIndex) {
+        defer {
+            fflush(stdout)
+            // Then the other list, to look at.
+            mode.selectedSegment = 1
+            modeChanged()
+        }
+        print("refs dump: \(rows.count) references, \(found.count) found")
+        for c in Self.listable {
+            let mine = found.filter { $0.category == c }
+            print("refs dump: \(c.title): overview \(Self.found(c, index: index, rows: rows).0), listed \(mine.count), referenced \(mine.filter { $0.result != "no references" }.count)")
+            for r in mine.prefix(4) { print("refs dump:   \(r.pageName) | \(r.text) | \(r.result) | label length \(r.range.length)") }
         }
     }
 
@@ -266,6 +302,7 @@ final class ReferenceListController: NSWindowController, NSTableViewDataSource, 
             let here = name(ofPage: p, in: doc)
             for t in index.tokens(pageIndex: p, text: page.string ?? "") {
                 let result: String, category: Category, why: String?
+                var target: String?
                 switch t.resolution {
                 case .target(let x) where x.isPage:
                     // The printed number, then where that is in the file when the two differ.
@@ -277,6 +314,7 @@ final class ReferenceListController: NSWindowController, NSTableViewDataSource, 
                     result = "\(name(of: x)) · \(name(ofPage: x.pageIndex, in: doc))"
                     category = Self.category(of: x)
                     why = nil
+                    target = Self.id(of: x)
                 case .refused(let r):
                     why = reason(r)
                     result = "Not followed: \(why!)"
@@ -286,8 +324,30 @@ final class ReferenceListController: NSWindowController, NSTableViewDataSource, 
                 if !links.isEmpty, let sel = page.selection(for: t.range),
                    sel.selectionsByLine().contains(where: { l in links.contains { $0.intersects(l.bounds(for: page)) } }) { continue }
                 let text = t.text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
-                out.append(Row(page: p, pageName: here, range: t.range, text: text, result: result, category: category, reason: why))
+                out.append(Row(page: p, pageName: here, range: t.range, text: text, result: result, category: category, reason: why, target: target))
             }
+        }
+        return out.sorted { ($0.page, $0.range.location) < ($1.page, $1.range.location) }
+    }
+
+    /// One target, the same wherever it is listed (a statement can be in more than one table).
+    private static func id(of t: RefTarget) -> String { "\(t.kind)|\(t.key.number)|\(t.pageIndex)|\(t.labelRange.location)" }
+
+    /// Everything found in the book that references can lead to, in reading order, each with how
+    /// many references lead there. The same sets as the overview counts.
+    private static func foundRows(in doc: PDFDocument, index: RefIndex, references: [Row]) -> [Row] {
+        let statements = index.targets.values.flatMap { $0 } + index.explicitTargets.values.flatMap { $0 } + Array(index.dashTargets.values)
+        let all = statements + index.sectionTargets.values.flatMap { $0.map(\.target) } + Array(index.citeTargets.values)
+        let counts = Dictionary(grouping: references.compactMap(\.target), by: { $0 }).mapValues(\.count)
+        var seen = Set<String>()
+        var out: [Row] = []
+        for t in all {
+            let key = id(of: t)
+            guard seen.insert(key).inserted else { continue }
+            let n = counts[key] ?? 0
+            out.append(Row(page: t.pageIndex, pageName: name(ofPage: t.pageIndex, in: doc), range: t.labelRange,
+                           text: name(of: t), result: n == 0 ? "no references" : n == 1 ? "1 reference" : "\(n) references",
+                           category: category(of: t), reason: nil, target: key, isFound: true))
         }
         return out.sorted { ($0.page, $0.range.location) < ($1.page, $1.range.location) }
     }
@@ -338,13 +398,37 @@ final class ReferenceListController: NSWindowController, NSTableViewDataSource, 
 
     // MARK: Filter, table, reveal
 
+    /// The kinds for the list shown: every kind for references; for the book, those it can list.
+    private func fillFilter() {
+        filter.removeAllItems()
+        filter.addItem(withTitle: "All")
+        filter.lastItem?.tag = -1
+        for c in listingBook ? Self.listable : Category.allCases {
+            filter.addItem(withTitle: c.title)
+            filter.lastItem?.tag = c.rawValue
+        }
+    }
+
+    /// Switching lists keeps the kind chosen when the other list has it.
+    @objc private func modeChanged() {
+        let kind = filter.selectedItem?.tag ?? -1
+        fillFilter()
+        filter.selectItem(withTag: kind)
+        if filter.selectedItem == nil { filter.selectItem(withTag: -1) }
+        refilter()
+    }
+
     @objc private func refilter() {
         let q = search.stringValue.trimmingCharacters(in: .whitespaces).lowercased()
-        let pick = filter.indexOfSelectedItem - 1   // -1: all
-        shown = rows.filter { r in
+        let listingFound = listingBook
+        let source = listingFound ? found : rows
+        let pick = filter.selectedItem?.tag ?? -1   // -1: all kinds
+        shown = source.filter { r in
             (pick < 0 || r.category.rawValue == pick)
                 && (q.isEmpty || r.text.lowercased().contains(q) || r.result.lowercased().contains(q) || r.pageName.lowercased().contains(q))
         }
+        table.tableColumns.first { $0.identifier.rawValue == "text" }?.title = listingFound ? "In the book" : "Text"
+        table.tableColumns.first { $0.identifier.rawValue == "result" }?.title = listingFound ? "References to it" : "Goes to"
         table.reloadData()
     }
 
@@ -364,7 +448,10 @@ final class ReferenceListController: NSWindowController, NSTableViewDataSource, 
         switch id.rawValue {
         case "page": field.stringValue = r.pageName; field.textColor = .secondaryLabelColor
         case "text": field.stringValue = r.text; field.textColor = .labelColor
-        default: field.stringValue = r.result; field.textColor = r.jumps ? .labelColor : .secondaryLabelColor
+        default:
+            field.stringValue = r.result
+            let quiet = r.isFound ? r.result == "no references" : !r.jumps
+            field.textColor = quiet ? .secondaryLabelColor : .labelColor
         }
         field.toolTip = id.rawValue == "result" ? r.result : nil
         return field
@@ -372,8 +459,13 @@ final class ReferenceListController: NSWindowController, NSTableViewDataSource, 
 
     @objc private func reveal() {
         let i = table.clickedRow
-        guard i >= 0, i < shown.count, let reader, let page = reader.document?.page(at: shown[i].page),
-              let sel = page.selection(for: shown[i].range) else { return }
+        guard i >= 0, i < shown.count, let reader, let page = reader.document?.page(at: shown[i].page) else { return }
+        guard shown[i].range.length > 0, let sel = page.selection(for: shown[i].range) else {
+            // A target known only by its page (a section from the printed contents, say).
+            reader.go(to: page)
+            reader.window?.makeKeyAndOrderFront(nil)
+            return
+        }
         reader.go(to: sel)
         reader.setCurrentSelection(sel, animate: true)
         reader.window?.makeKeyAndOrderFront(nil)
