@@ -52,6 +52,40 @@ enum SelfTest {
             DispatchQueue.main.asyncAfter(deadline: .now() + t + 4) { exit(0) }
             return
         }
+        // LEMMA_PLACES_TEST=<pdf>: remembers three places, opens Recent Places as a menu, moves the
+        // highlight down with the arrow key and reports the preview beside it.
+        if let path = ProcessInfo.processInfo.environment["LEMMA_PLACES_TEST"] {
+            setvbuf(stdout, nil, _IOLBF, 0)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                NSDocumentController.shared.openDocument(withContentsOf: URL(fileURLWithPath: path), display: true) { _, _, _ in }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                guard let wc = NSApp.orderedWindows.compactMap({ $0.windowController as? DocumentWindowController }).first,
+                      let doc = wc.reader.document else { print("places test: no window"); exit(1) }
+                for i in [0, min(4, doc.pageCount - 1), min(8, doc.pageCount - 1)] {
+                    wc.reader.go(to: doc.page(at: i)!)
+                    wc.trail.markHere()
+                }
+                wc.reader.go(to: doc.page(at: doc.pageCount - 1)!)
+                print("places test: \(wc.trail.back.count) places")
+                let menu = NSMenu(title: "Recent Places")
+                menu.delegate = RecentPlacesMenu.shared
+                RecentPlacesMenu.shared.menuNeedsUpdate(menu)
+                // A menu cannot open while another app is in front, so the highlight is sent directly.
+                guard menu.items.count > 1 else { print("places test: too few items"); exit(1) }
+                RecentPlacesMenu.shared.menu(menu, willHighlight: menu.items[1])
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    let panels = NSApp.windows.filter { $0 is NSPanel && $0.isVisible && $0.level.rawValue > NSWindow.Level.popUpMenu.rawValue }
+                    print("places test: item \"\(menu.items[1].title)\"; preview shown \(!panels.isEmpty) \(panels.map { NSStringFromRect($0.frame) }) window \(panels.first?.windowNumber ?? 0)")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                        RecentPlacesMenu.shared.menu(menu, willHighlight: nil)
+                        print("places test: after leaving the item, preview shown \(NSApp.windows.contains { $0 is NSPanel && $0.isVisible && $0.level.rawValue > NSWindow.Level.popUpMenu.rawValue })")
+                        exit(0)
+                    }
+                }
+            }
+            return
+        }
         guard let dir = ProcessInfo.processInfo.environment["LEMMA_SELFTEST"] else { return }
         setvbuf(stdout, nil, _IOLBF, 0)
         // Keep timers honest while running in the background (no App Nap).
