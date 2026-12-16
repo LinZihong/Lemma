@@ -1,53 +1,101 @@
-# Lemma
+<h1 align="center">Lemma</h1>
 
-A native macOS PDF reader for math papers, with notes you write in LaTeX.
-It works like Preview, plus LaTeX notes.
+<p align="center">
+  <img src="docs/icon.png" width="112" alt="Lemma's icon: the Grothendieck–Riemann–Roch square, with a devil and a fire">
+</p>
 
-## Using it
+**A Mac PDF reader for mathematics.** Write your notes in LaTeX right beside the passage. Follow a reference such as "Theorem 4.3" or "[Har77]" even when the PDF has no links. Never lose your place in a long book, with an intelligent history that remembers where you were really reading.
 
-- **Note on a passage:** select text and press **⌃⌘N** (or the **Note** button). The passage is highlighted and you write the note straight away.
-- **Note anywhere:** press ⌃⌘N with nothing selected, then click on the page. This makes a sticky note, shown with the same note icon as a note on a passage.
-- **Write:** type normal text, with math between `$…$` or `\[…\]`. While you write, the note shows only its LaTeX source; it is typeset when you finish with **⌘↩**, **Esc** or a click on the page. **⌘.** discards the edit. A new note you leave empty disappears.
-- **Reading notes:** notes are folded, as in Preview: a note on a passage shows the same small note icon Preview draws at the end of the passage. Click the icon or the passage and the typeset note opens right beside the icon, pointing at it; click again, click anywhere on the page, or press **Esc** to fold it back. Every click on the icon opens or closes, however fast you click. Settings → Showing notes can open them all by default. **⌥⇧⌘→ / ←** opens or closes every note.
-- **Color:** a note and its highlight are one thing and share one color; change it from the editor's swatches or the note's menu.
-- **Navigate:** **⌃⌘↓/↑** jumps to the next or previous note and opens it. Hovering a reference such as “Theorem 2.1”, “(3.4)” or “[12]” previews its target. **⌘[ ‹** and **⌘] ›** go back and forward through where you have been: places you jumped from (links, the outline, search, notes) and places you read for a while before scrolling far away. **⌘D** remembers this place; Go ▸ Recent Places lists them all. Where a book has no links of its own, **⌘-click** a reference such as “(5.3)”, “(II, Ex. 3.5)” or “Theorem 4.3” to go where it is stated; a section or chapter (“Section III.1”, “§2”, “Chapter 3”, found through the outline or the printed contents); a citation such as “[Har77]” to go to its entry in the bibliography; or a page number (“see p. 34”, an entry or its number in the contents, a page in the index) to go to that page (hold ⌘ to see what is clickable and preview it). Lemma reads the book’s numbering in the background and stays silent when unsure, such as for citations of other works.
-- **Sidebar** (one, on the left): contents, pages and notes (⌥⌘2, ⌥⌘3, ⌥⌘4). The notes list shows every note in reading order, typeset, with a filter (⌥⌘F). Search results take the sidebar over while you search.
-- **Edit, move, delete:** double-click an open note (the card, not the icon) to edit it, drag it to move it, **⌫** to delete it. **⌘Z** undoes all of it. The note's menu can also remove just the note and keep the highlight.
-- **Export:** File → Export Reading Copy writes a copy with every note typeset on the page, for sending to people without Lemma. Tools → Export Notes as Markdown writes every note, with its passage, as Markdown with LaTeX math.
-- **Macros:** your own in Settings → Macros (`\R`, `\Z`, `\Hom` and others are defined by default). Macros for one paper go in the Notes list's ⋯ menu (or Tools → Macros for This Paper); they are saved inside that PDF.
-- **Search:** the magnifying glass in the toolbar (⌘F) opens the search field; it folds away again when you clear it.
-- **Protected PDFs:** a signed PDF, or one whose permissions forbid comments, opens read-only. Encrypted PDFs that allow comments are fine; their encryption is kept.
+Lemma looks and works like Preview, so there is nothing new to learn. What it adds is what Preview lacks when you read papers and textbooks: typeset notes, references you can follow, and a memory of where you have been. Your notes stay ordinary PDF annotations, so other readers show them too.
 
-Supported in notes: inline and display math, `align`, `gather`, `pmatrix`, `cases` and `CD` diagrams. Also `\newcommand`, `\DeclareMathOperator`, `\emph`, `\textbf`, `itemize` and `enumerate`, `theorem` and `proof` environments, quotes, dashes and `%` comments.
+---
 
-## Working with other PDF readers
+## What makes it different
 
-Every note is an ordinary PDF annotation with its LaTeX source as the annotation text:
+### Notes in LaTeX, typeset on the page
+Select a passage and press **⌃⌘N**, then type, with math between `$…$` or `\[…\]`. Press **⌘↩** and the note is typeset in a card beside the passage (in Charter, or a font you choose, with math sized to match). Notes fold into a small icon, as in Preview: click it to read, click again to put it away.
 
-- A note on a passage is one **Highlight** (several lines are one annotation) whose text is the note. Preview shows it as a highlight with a note that you can read and edit there (checked); Lemma typesets the edited text next time. Skim and Acrobat read the same standard annotation (not checked).
-- A note anywhere is a **Text** (sticky note) annotation. Other readers show the note icon and its text. Preview lists these but does not let you edit a sticky note written by PDFKit, so edit those in Lemma.
-- Lemma writes no drawn appearance of its own: what other readers show is their own rendering of the highlight and note. The typeset card exists only on screen in Lemma, and in an exported reading copy.
+- `align`, `gather`, matrices, `cases` and commutative diagrams (`CD`); `theorem` and `proof` environments; lists; `\emph` and `\textbf`.
+- Your own macros (`\R`, `\Z`, `\Hom` and more come built in), plus macros for one paper, saved inside that PDF.
+- No TeX installation: MathJax runs inside the app, offline.
+
+### References you can follow, even without links
+Plenty of books and scans come without links. Hold **⌘** over "Theorem 4.3", "(5.3)", "(II, Ex. 3.5)", "Section III.1", "§2", "[Har77]" or "see p. 34" and a preview of the target appears. **⌘-click** goes there.
+
+- Lemma reads the book's own numbering in the background: theorem labels, equation numbers, the printed contents, the bibliography, page labels. Where the PDF has links of its own, those win.
+- **View ▸ Detected References** shows what it found: every statement, section and bibliography entry it recognised, every reference that points to one, and why some references are not followed.
+
+### You never lose your place
+- **A history that knows what reading looks like.** Back and Forward (⌘[ and ⌘]) work as in a browser, but Lemma decides by itself which places are worth keeping:
+  - where you were when you jumped (a link, a reference, the contents, search, the next note);
+  - where you had stopped to read for a few seconds before scrolling more than a couple of screens away, say to look up a definition;
+  - but not the pages you skimmed past, or turned one after another while reading on;
+  - and places within half a screen of each other count as one, so the list stays short.
+- **⌘D** remembers the place you are reading, and **Go ▸ Recent Places** lists every remembered place, with a preview of each.
+- Each book reopens at the page, zoom and window size it had last time. New windows open a step aside instead of covering the last one.
+- Hovering a link previews where it goes before you click.
+
+### Made to work alongside Preview
+- Every note is a standard PDF annotation, with its LaTeX source as the note's text. Preview shows it as a highlight with a note, and you can read and edit it there.
+- Notes you save in Lemma open in Preview, and old notes that Preview had stopped showing come back.
+- Opening a file never changes it: only your own edits are written.
 - Notes made in other readers (highlights with text, sticky notes, text boxes) are Lemma notes too, with any `$…$` typeset.
-- Private keys that other readers ignore: `/LemmaCard` on a note whose card you moved, and `/LemmaMacros` in the document information for the paper's macros.
-- Files saved by earlier versions of Lemma (which stored notes as drawn stamps) are converted when you open them.
 
-## No TeX installation needed
+---
 
-Math is typeset by [MathJax](https://www.mathjax.org) 3.2.2 running inside JavaScriptCore, and drawn as outlines. Note text is set in Charter by default, a macOS font, with math scaled to its x-height; New York, STIX Two, Iowan Old Style, Palatino, Latin Modern (bundled, GUST Font License) and San Francisco are in Settings. Everything runs offline.
+## Everyday use
 
-## Building
+| To | Do |
+|---|---|
+| Add a note to a passage | Select text, then **⌃⌘N** (or the Note button) |
+| Add a note anywhere | **⌃⌘N** with nothing selected, then click on the page |
+| Highlight without a note | **⌃⌘H** (or the pen button); the colour menu sits beside it |
+| Finish or cancel writing | **⌘↩** or **Esc** to finish; **⌘.** discards the edit |
+| Open or close a note | Click its icon or its passage; **⌥⇧⌘→ / ←** opens or closes them all |
+| Edit, move, delete | Double-click the card to edit, drag to move, **⌫** to delete; **⌘Z** undoes |
+| Change a note's colour | Right-click it and pick a colour, or use the swatches in the editor |
+| Jump between notes | **⌃⌘↓ / ↑** |
+| Follow a reference | Hold **⌘** to preview, **⌘-click** to go |
+| Go back and forward | **⌘[** and **⌘]** |
+| Remember this place | **⌘D**; then **Go ▸ Recent Places** |
+| Sidebar: contents, pages, notes | **⌥⌘2**, **⌥⌘3**, **⌥⌘4**; filter notes with **⌥⌘F** |
+| Search | **⌘F** |
+
+The **Notes** sidebar lists every note in reading order, typeset, with a filter. **Settings** sets your name as the notes' author, the default colour, the note font (Charter, New York, STIX Two, Latin Modern and others), whether notes start open, and whether PDFs open in windows or tabs.
+
+## Sharing your notes
+
+- **File ▸ Export Reading Copy** writes a copy with every note typeset on the page, for anyone without Lemma.
+- **Tools ▸ Export Notes as Markdown** writes every note with its passage, keeping the LaTeX.
+- Or just send the PDF: other readers show your notes as ordinary highlights with text.
+
+## Good to know
+
+- **Preview's note icons**: Preview colours a note's icon only when the highlight uses one of Preview's own colours. Lemma's lighter highlights therefore show a yellow icon there; the highlight itself keeps its colour.
+- **Sticky notes**: Preview lists notes placed "anywhere" (sticky notes) but does not let you edit those written by Lemma, so edit them in Lemma.
+- **Protected PDFs**: a signed PDF, or one whose permissions forbid comments, opens read-only. Encrypted PDFs that allow comments work normally and stay encrypted.
+- **What Lemma writes**: notes and highlights, their pop-ups, `/LemmaCard` on a note whose card you moved, and `/LemmaMacros` for the paper's macros. Other readers ignore the last two. Nothing else in the PDF changes.
+
+## Requirements
+
+macOS 26 or later, on Apple silicon. Lemma is not on the App Store yet: build it from source (below).
+
+---
+
+## For developers
 
 ```sh
-./build.sh            # → build.noindex/Lemma.app (Apple silicon, macOS 26+, ad-hoc signed; ".noindex" keeps this copy out of Spotlight)
+./build.sh            # → build.noindex/Lemma.app (ad-hoc signed; ".noindex" keeps it out of Spotlight)
 ```
 
-The app icon is drawn by `tools/make-icon.swift` (a homage to Grothendieck's 1971 Riemann–Roch note, drawn from scratch; its `small` variant is the 16 and 32 px master). Every other icon design explored is kept in `tools/icon-proposals/`.
-
-`Resources/lemma-mathjax.js` is generated from `mathjax/entry.js` by `mathjax/build-mathjax.sh`. Only rebuilding it needs node.
-
-Developer tools:
-- `tools/selftest.sh [outdir]` drives the UI on a copy of the sample paper (add, edit, open and close, color, drag, delete, undo, search, reading copy, save, reopen) and writes snapshots.
-- `tools/realshots.sh [outdir]` runs the same session on screen and captures the real window, including a burst of frames while the sidebar closes.
-- `Lemma --inspect file.pdf` lists a file's annotations as Lemma reads them; `Lemma --font-sheet out.png` renders one note in every text font.
-- `tools/run.sh` rebuilds, relaunches and screenshots the window; `tools/shot.sh` screenshots it.
+- `Resources/lemma-mathjax.js` is generated from `mathjax/entry.js` by `mathjax/build-mathjax.sh`; only that step needs node.
+- The app icon is drawn by `tools/make-icon.swift`, a homage to Grothendieck's 1971 Riemann–Roch note, drawn from scratch (`docs/icon.png` is a copy at 512 px for this page). Other designs are in `tools/icon-proposals/`.
+- `tools/selftest.sh [outdir]` drives the UI on a copy of the sample paper (add, edit, open and close, colour, drag, delete, undo, search, reading copy, save, reopen) and writes snapshots; `tools/realshots.sh` runs it on screen.
+- `tools/popups/` checks that saved files keep every note linked to its pop-up.
+- `Lemma --inspect file.pdf` lists a file's annotations as Lemma reads them; `Lemma --font-sheet out.png` renders one note in every font.
+- Environment switches starting with `LEMMA_SELFTEST`, `LEMMA_WINDOW_TEST`, `LEMMA_PLACES_TEST` and `LEMMA_SHOW_REFERENCES` run focused checks. Each is described where it is read in `Sources/Lemma/DebugScript.swift`.
 - `Samples/sample-paper.tex` is the source of the sample paper.
+
+## Credits
+
+Math is typeset by [MathJax](https://www.mathjax.org) 3.2.2 running in JavaScriptCore and drawn as outlines. Latin Modern is bundled under the GUST Font License; the other note fonts come with macOS.
