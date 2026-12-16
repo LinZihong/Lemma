@@ -269,6 +269,6 @@ final class Trail {
     }
 }
 
-private extension PDFDisplayMode {
+extension PDFDisplayMode {
     var isContinuous: Bool { self == .singlePageContinuous || self == .twoUpContinuous }
 }

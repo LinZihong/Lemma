@@ -120,27 +120,55 @@ final class CommentCards {
     private var resyncPending = false
     /// Turns waited in a row for PDFKit to list the pages in view (a hidden window lists none ever).
     private var resyncTries = 0
+    static let debugTiming = ProcessInfo.processInfo.environment["LEMMA_DEBUG_ICONTIMING"] != nil
+
+    /// The pages in view, worked out from where they are rather than asked of PDFKit: right after a
+    /// jump (outline, link, next note) PDFKit reports the move before it lists the pages now in view,
+    /// and lists none until a later turn of the run loop. Placed from geometry, icons and cards reach
+    /// the screen in the same frame as the page. A little around the view counts (a card or icon of
+    /// a page just out of sight can reach into it).
+    private func pagesInView(_ reader: ReaderView, _ doc: PDFDocument) -> [PDFPage] {
+        guard doc.pageCount > 0 else { return [] }
+        // A page or two at a time: pages not shown have no place on screen to measure.
+        guard reader.displayMode.isContinuous else {
+            let v = reader.visiblePages
+            // Not listed yet: the page PDFKit turned to now, and the rest once it lists them.
+            return v.isEmpty ? reader.currentPage.map { [$0] } ?? [] : v
+        }
+        let area = reader.bounds.insetBy(dx: -60, dy: -60)
+        let probes = [CGPoint(x: area.minX, y: area.minY), CGPoint(x: area.maxX, y: area.minY), CGPoint(x: area.midX, y: area.midY),
+                      CGPoint(x: area.minX, y: area.maxY), CGPoint(x: area.maxX, y: area.maxY)]
+        let hit = probes.compactMap { reader.page(for: $0, nearest: true) }.map { doc.index(for: $0) }.filter { $0 != NSNotFound }
+        // Two pages either side of the ones under the corners (two-up spreads), measured one by one.
+        let range = hit.isEmpty ? 0...(doc.pageCount - 1)
+            : max(0, hit.min()! - 2)...min(doc.pageCount - 1, hit.max()! + 2)
+        return range.compactMap { i in
+            guard let page = doc.page(at: i) else { return nil }
+            return reader.convert(page.bounds(for: reader.displayBox), from: page).intersects(area) ? page : nil
+        }
+    }
 
     func sync() {
         guard let reader, let doc = reader.document else { return }
-        // Right after a jump (outline, link, next note) PDFKit reports the move before it lists the
-        // pages now in view: it lists none. Nothing changes until it does, on the next turn of the
-        // run loop; otherwise every icon and card would go until something else moved the page.
-        if reader.visiblePages.isEmpty, doc.pageCount > 0, !reader.notesHidden, resyncTries < 5 {
+        let pages = reader.notesHidden ? [] : pagesInView(reader, doc)
+        // Once PDFKit lists the pages in view (a turn or so after a jump), once more, in case the
+        // geometry it gave in the meantime was not yet final.
+        if reader.visiblePages.isEmpty, !pages.isEmpty, resyncTries < 5 {
             if !resyncPending {
                 resyncPending = true
                 resyncTries += 1
                 DispatchQueue.main.async { [weak self] in self?.resyncPending = false; self?.sync() }
             }
-            return
+        } else if !reader.visiblePages.isEmpty { resyncTries = 0 }
+        if CommentCards.debugTiming {
+            print(String(format: "sync %.6f vis %@ pages %@", CACurrentMediaTime(), "\(reader.visiblePages.map { doc.index(for: $0) + 1 })", "\(pages.map { doc.index(for: $0) + 1 })"))
         }
-        resyncTries = 0
         let host = reader.pageLayer
         var seen = Set<ObjectIdentifier>()
         var seenIcons = Set<ObjectIdentifier>()
         let visible = host.convert(reader.bounds, from: reader).insetBy(dx: -60, dy: -60)
         if !reader.notesHidden {
-            for page in reader.visiblePages where doc.index(for: page) != NSNotFound {
+            for page in pages where doc.index(for: page) != NSNotFound {
                 func toHost(_ p: CGPoint) -> CGPoint { host.convert(reader.convert(p, from: page), from: reader) }
                 let o = toHost(.zero), ex = toHost(CGPoint(x: 1, y: 0)), ey = toHost(CGPoint(x: 0, y: 1))
                 let map = CGAffineTransform(a: ex.x - o.x, b: ex.y - o.y, c: ey.x - o.x, d: ey.y - o.y, tx: o.x, ty: o.y)
@@ -162,8 +190,11 @@ final class CommentCards {
                     let f = (a.type == "Text" ? Comments.stickyIcon(a) : Comments.passageIcon(a)).applying(map)
                     if f.intersects(visible) {
                         let id = ObjectIdentifier(a); seenIcons.insert(id)
+                        if CommentCards.debugTiming, noteIcons[id] == nil { print(String(format: "icon new %.6f", CACurrentMediaTime())) }
                         let v = noteIcons[id] ?? NoteIconView()
                         noteIcons[id] = v
+                        v.annotation = a
+                        if v.isHidden { v.isHidden = false }
                         // Under every open card, as PDFKit's icon is (a card over its icon hides it).
                         if v.superview !== host {
                             if let card = host.subviews.first(where: { $0 is CardView }) { host.addSubview(v, positioned: .below, relativeTo: card) }
@@ -209,7 +240,12 @@ final class CommentCards {
         }
         folding = folding.filter { $0.value.superview != nil }
         for (id, v) in boxes where !seen.contains(id) { v.removeFromSuperview(); boxes[id] = nil }
-        for (id, v) in noteIcons where !seenIcons.contains(id) { v.removeFromSuperview(); noteIcons[id] = nil }
+        // Icons out of view are kept, hidden, so coming back to a page (or jumping to it again) only
+        // moves them; those of notes gone from their page go, and so do the rest past a few hundred.
+        for (id, v) in noteIcons where !seenIcons.contains(id) {
+            if v.annotation?.page == nil || noteIcons.count > 400 { v.removeFromSuperview(); noteIcons[id] = nil }
+            else if !v.isHidden { v.isHidden = true }
+        }
         hideNativeIcons()
         syncLink()
         onSync?()
@@ -222,7 +258,7 @@ final class CommentCards {
     func hideNativeIcons() {
         guard let reader else { return }
         let host = reader.pageLayer
-        let mine = noteIcons.values.map { host.convert($0.frame, to: nil).insetBy(dx: -4, dy: -4) }
+        let mine = noteIcons.values.filter { !$0.isHidden }.map { host.convert($0.frame, to: nil).insetBy(dx: -4, dy: -4) }
         func walk(_ v: NSView) {
             for s in v.subviews {
                 if s is NoteIconView || s is CardView { continue }
@@ -262,8 +298,14 @@ final class CommentCards {
 /// a highlight with a note (the one Preview shows), drawn the way PDFKit draws it: the `text.bubble.fill` symbol in palette
 /// rendering, dark rules on the note's colour, scaled into a 16 pt square.
 final class NoteIconView: NSView {
+    weak var annotation: PDFAnnotation?
     var color: NoteColor = .yellow { didSet { if color != oldValue { image.image = NoteIconView.icon(color) } } }
-    private let image = NSImageView()
+    private let image: NSImageView = CommentCards.debugTiming ? TimedImageView() : NSImageView()
+    /// With LEMMA_DEBUG_ICONTIMING, logs when the icon is drawn.
+    final class TimedImageView: NSImageView {
+        override func draw(_ r: NSRect) { if CommentCards.debugTiming { print(String(format: "icon draw %.6f", CACurrentMediaTime())) }; super.draw(r) }
+        override func updateLayer() { if CommentCards.debugTiming { print(String(format: "icon updateLayer %.6f", CACurrentMediaTime())) }; super.updateLayer() }
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)

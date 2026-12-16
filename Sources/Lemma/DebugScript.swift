@@ -1014,6 +1014,55 @@ enum SelfTest {
             steps.append((0.3, { exit(0) }))
         }
 
+        // LEMMA_SELFTEST_JUMPS=20,1,20: jumps as the outline does, 1.5 s apart, logging (host clock,
+        // CACurrentMediaTime) each jump, each display frame's pages in view and Lemma's icons there,
+        // and where the target page's first note icon is in the window (top-left points), so a
+        // screen recording can be lined up against it.
+        if let list = ProcessInfo.processInfo.environment["LEMMA_SELFTEST_JUMPS"] {
+            steps = Array(steps[..<openSteps])
+            final class Ticker: NSObject {
+                var until = 0.0, target = 0, onTick: (() -> Void)?
+                @objc func tick(_ l: CADisplayLink) { if CACurrentMediaTime() < until { onTick?() } }
+            }
+            let ticker = Ticker()
+            var link: CADisplayLink?
+            steps.append((1.0, {
+                guard let wc = wc() else { return }
+                // LEMMA_SELFTEST_SINGLEPAGE=1: one page at a time (PDFKit's list of pages, not geometry).
+                if ProcessInfo.processInfo.environment["LEMMA_SELFTEST_SINGLEPAGE"] != nil { wc.reader.displayMode = .singlePage }
+                link = wc.reader.displayLink(target: ticker, selector: #selector(Ticker.tick(_:)))
+                link?.add(to: .main, forMode: .common)
+                print("window", wc.window.map { "\($0.frame)" } ?? "-", "backing", wc.window?.backingScaleFactor ?? 0)
+            }))
+            for target in list.split(separator: ",").compactMap({ Int($0) }) {
+                steps.append((1.5, {
+                    guard let wc = wc(), let doc = wc.reader.document, let page = doc.page(at: target - 1), let win = wc.window else { return }
+                    func icons() -> Int {
+                        var n = 0
+                        func walk(_ v: NSView) { for s in v.subviews { if s is NoteIconView, !s.isHidden { n += 1 } else { walk(s) } } }
+                        walk(wc.reader); return n
+                    }
+                    let t0 = CACurrentMediaTime()
+                    ticker.until = t0 + 1.2
+                    ticker.onTick = {
+                        let vis = wc.reader.visiblePages.map { doc.index(for: $0) + 1 }
+                        print(String(format: "frame +%.1f ms vis %@ icons %d", (CACurrentMediaTime() - t0) * 1000, "\(vis)", icons()))
+                    }
+                    print(String(format: "jump %d t0 %.6f", target, t0))
+                    wc.reader.go(to: page)
+                    print(String(format: "jump returned +%.1f ms", (CACurrentMediaTime() - t0) * 1000))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        for a in page.annotations where Comments.hasCard(a) {
+                            let r = wc.reader.convert(wc.reader.convert(a.type == "Text" ? Comments.stickyIcon(a) : Comments.passageIcon(a), from: page), to: nil)
+                            let h = win.contentView?.frame.height ?? win.frame.height
+                            print(String(format: "icon rect window-top-left %.1f %.1f %.1f %.1f", r.minX, h - r.maxY, r.width, r.height))
+                        }
+                    }
+                }))
+            }
+            steps.append((1.5, { link?.invalidate(); exit(0) }))
+        }
+
         // Each step runs its delay after the previous one finished (slow steps never bunch the rest).
         func run(_ i: Int) {
             guard i < steps.count else { return }
