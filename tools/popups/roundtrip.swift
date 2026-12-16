@@ -1,5 +1,9 @@
 // Round trip for tools/popups/run.sh: ph <in.pdf> <out.pdf> [fit edit color add delete clear twice]
 import PDFKit
+
+/// NotePopups asks Lemma's Comments which notes get Lemma's icon (for PDFKit 26's note layer);
+/// this harness draws nothing, so a stand-in is enough.
+enum Comments { static func hasCard(_ a: PDFAnnotation) -> Bool { true } }
 // ph <in.pdf> <out.pdf> [ops...]   ops: fit edit color add delete clear twice
 let a = CommandLine.arguments
 let doc = PDFDocument(url: URL(fileURLWithPath: a[1]))!
