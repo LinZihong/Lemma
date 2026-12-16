@@ -13,6 +13,21 @@ enum SelfTest {
         activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "self-test")
         let out = URL(fileURLWithPath: dir)
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        // LEMMA_SELFTEST_OPENONLY: open the file as a reader does (none of the steps below, which
+        // group undo), report whether it counts as edited, and quit the ordinary way (a changed
+        // document would be saved then).
+        if ProcessInfo.processInfo.environment["LEMMA_SELFTEST_OPENONLY"] != nil,
+           let f = ProcessInfo.processInfo.environment["LEMMA_SELFTEST_FILE"] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                for d in NSDocumentController.shared.documents { d.close() }
+                NSDocumentController.shared.openDocument(withContentsOf: URL(fileURLWithPath: f), display: true) { _, _, _ in }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                print("open only: edited", NSDocumentController.shared.documents.map(\.isDocumentEdited))
+                NSApp.terminate(nil)
+            }
+            return
+        }
         var steps: [(Double, () -> Void)] = []
         func wc() -> DocumentWindowController? {
             let wanted = ProcessInfo.processInfo.environment["LEMMA_SELFTEST_FILE"].map { URL(fileURLWithPath: $0).standardizedFileURL }
@@ -790,6 +805,75 @@ enum SelfTest {
                 steps.append((0.6, { report("after \(k)") }))
             }
             steps.append((0.2, { exit(0) }))
+        }
+
+        // LEMMA_SELFTEST_POPUPS=<phrase>: on a file with notes, report the icons on screen (Lemma's
+        // and PDFKit's) and the notes' popups; then add a note to the phrase, edit, recolour, delete
+        // and undo, save in place and save a copy (saved.pdf), reporting icons after each.
+        if let phrase = ProcessInfo.processInfo.environment["LEMMA_SELFTEST_POPUPS"] {
+            steps = Array(steps[..<openSteps])
+            func iconViews(_ wc: DocumentWindowController) -> (lemma: [CGRect], native: [CGRect]) {
+                var lemma: [CGRect] = [], native: [CGRect] = []
+                func walk(_ v: NSView) {
+                    for s in v.subviews {
+                        let visible = !s.isHidden && s.alphaValue > 0
+                        if s is NoteIconView { if visible { lemma.append(s.convert(s.bounds, to: nil)) } }
+                        else if NSStringFromClass(type(of: s)).contains("CursorManagingImageView") { if visible { native.append(s.convert(s.bounds, to: nil)) } }
+                        else { walk(s) }
+                    }
+                }
+                walk(wc.reader)
+                return (lemma, native)
+            }
+            func report(_ label: String) {
+                guard let wc = wc(), let doc = wc.reader.document else { return }
+                let (lemma, native) = iconViews(wc)
+                var notes = 0, popupsOnPages = 0
+                for i in 0..<doc.pageCount { for a in doc.page(at: i)!.annotations {
+                    if a.type == "Popup" { popupsOnPages += 1 }
+                    guard Comments.hasCard(a) else { continue }
+                    notes += 1
+                    let icon = a.type == "Text" ? Comments.stickyIcon(a) : Comments.passageIcon(a)
+                    let want = wc.reader.convert(wc.reader.convert(icon, from: a.page!), to: nil)
+                    let near = { (rs: [CGRect]) in rs.filter { $0.insetBy(dx: -4, dy: -4).intersects(want) }.count }
+                    print("\(label) p\(i + 1) \(a.type ?? "?") \"\((a.contents ?? "").prefix(24))\" popup=\(a.popup != nil) lemmaIcons=\(near(lemma)) nativeIcons=\(near(native))")
+                } }
+                print("\(label): \(notes) notes, \(lemma.count) Lemma icons, \(native.count) PDFKit icons shown, \(popupsOnPages) popups on pages")
+            }
+            func notes() -> [PDFAnnotation] { Comments.all(in: wc()?.reader.document).map(\.0).filter(Comments.hasCard) }
+            steps.append((0.6, { report("open"); snap("popups-1-open") }))
+            steps.append((0.3, {
+                guard let wc = wc(), let doc = wc.reader.document, let sel = doc.findString(phrase, withOptions: [.caseInsensitive]).first
+                else { print("phrase not found"); return }
+                wc.reader.setCurrentSelection(sel, animate: false)
+                wc.addComment(nil)
+                wc.debugType("Added in Lemma: $x^2$")
+            }))
+            steps.append((0.3, { wc()?.commitEditing(); wc()?.reader.select(nil) }))
+            steps.append((0.6, { report("added"); snap("popups-2-added") }))
+            steps.append((0.3, {
+                guard let wc = wc(), let a = notes().first else { return }
+                wc.beginEditing(a, isNew: false)
+                wc.debugType(" (edited in Lemma)")
+            }))
+            steps.append((0.3, { wc()?.commitEditing(); wc()?.reader.select(nil) }))
+            steps.append((0.3, { if let wc = wc(), notes().count > 1 { wc.debugSetColor(.blue, of: notes()[1]) } }))
+            steps.append((0.3, { if let wc = wc(), notes().count > 2 { wc.deleteComment(notes()[2]) } }))
+            steps.append((0.6, { report("deleted") }))
+            steps.append((0.3, { undoLast() }))
+            steps.append((0.6, { report("undone"); snap("popups-3-edited") }))
+            steps.append((0.3, {
+                guard let d = wc()?.document as? NSDocument, let url = d.fileURL else { return }
+                d.save(to: url, ofType: "com.adobe.pdf", for: .saveOperation) { err in print("saved in place", err.map { "\($0)" } ?? "ok") }
+            }))
+            steps.append((0.6, {
+                guard let d = wc()?.document as? NSDocument else { return }
+                d.save(to: out.appendingPathComponent("saved.pdf"), ofType: "com.adobe.pdf", for: .saveToOperation) { err in
+                    print("saved copy", err.map { "\($0)" } ?? "ok")
+                }
+            }))
+            steps.append((0.6, { report("after save"); snap("popups-4-saved") }))
+            steps.append((0.3, { exit(0) }))
         }
 
         // LEMMA_SELFTEST_FRESHNOTE=<phrase>: on a file with no notes, select the phrase, add a note

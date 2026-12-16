@@ -685,6 +685,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         for (a, p) in items { p.addAnnotation(a) }
         registerUndo(action: action) { $0.remove(items, action: action) }
         notesChanged()
+        // PDFKit adds its own icon for a note it (re)loads; Lemma's stays the only one.
+        DispatchQueue.main.async { [weak self] in self?.reader.cards.hideNativeIcons() }
     }
 
     private func remove(_ items: [(PDFAnnotation, PDFPage)], action: String) {
@@ -1029,7 +1031,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     /// can't typeset LaTeX), with the passages still highlighted. Your file is untouched.
     func readingCopyData() -> Data? {
         flushEditing()
-        guard let live = reader.document, let data = live.dataRepresentation(), let copy = PDFDocument(data: data) else { return nil }
+        guard let live = reader.document, let data = lemmaDocument?.popups.pdfKitData(for: live) ?? live.dataRepresentation(),
+              let copy = PDFDocument(data: data) else { return nil }
         // Every card is shown in the copy, so place them as if all were open (they then don't overlap).
         allOpenForPlacement = true
         placed = [:]
