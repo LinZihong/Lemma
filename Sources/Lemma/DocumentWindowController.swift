@@ -1055,6 +1055,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     @objc func editSelectedComment(_ sender: Any?) { if let a = reader.selectedComment { beginEditing(a, isNew: false) } }
     @objc func deleteSelectedComment(_ sender: Any?) { if let a = reader.selectedComment { deleteComment(a) } }
+    @objc func showDetectedReferences(_ sender: Any?) { reader.showReferenceList() }
     @objc func toggleSelectedComment(_ sender: Any?) { if let a = reader.selectedComment { self.reader(self.reader, toggle: a) } }
 
 

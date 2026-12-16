@@ -120,7 +120,13 @@ final class ReaderView: PDFView {
     // MARK: References without links
 
     /// Where numbered items are stated, for books without links (built in the background).
-    var refIndex: RefIndex? { didSet { refCache = [:]; hideRefUnderline() } }
+    var refIndex: RefIndex? { didSet { refCache = [:]; hideRefUnderline(); referenceList?.indexChanged() } }
+    /// View ▸ Detected References, made when first shown.
+    private(set) var referenceList: ReferenceListController?
+    func showReferenceList() {
+        if referenceList == nil { referenceList = ReferenceListController(reader: self) }
+        referenceList?.present()
+    }
     /// The document's own links on a page that lead somewhere inside it.
     private func ownLinks(on page: PDFPage) -> [CGRect] {
         guard let doc = document else { return [] }

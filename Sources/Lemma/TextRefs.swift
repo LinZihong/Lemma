@@ -65,8 +65,14 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
     private(set) var topOfPage: [Int] = []
     /// The outline's top-level entry for a chapter id ("II" for "Chapter II. Schemes").
     private(set) var topOfChapter: [String: Int] = [:]
+    /// Statements numbered "I-27" (Eisenbud–Harris: "Definition I-27.", one counter per chapter
+    /// for every kind), by that number. Set once, by `build`.
+    private(set) var dashTargets: [String: RefTarget] = [:]
     /// Bibliography entries ("[Har77] R. Hartshorne…", "[1] …") by key, for citations. Set once, by `build`.
     private(set) var citeTargets: [String: RefTarget] = [:]
+    /// Where printed page numbers and sections came from, for View ▸ Show Detected References.
+    private(set) var pagesSource = "none"
+    private(set) var sectionsSource = "none"
     /// Printed page numbers ("45", "ix") and the page each is printed on. Set once, by `build`.
     private(set) var printedPages: [String: Int] = [:]
     /// Page numbers on contents and index pages, and the contents' titles beside them, found by
@@ -164,6 +170,11 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
     private static let pageRef = re(#"(?<![A-Za-z])(?:pp?\.[ \t]?|(?i:pages?)[ \t]+)(\d{1,4})(?!\d|\.\d|[A-Za-z])"#)
     /// Just before "p. 34": a citation ("[AM], p. 81", "Lang, Algebra, 1965, p. 3", "vol. II, p. 220").
     private static let pageCitedBefore = re(#"\]|\b(?:1[5-9]|20)\d{2}[a-z]?\b|(?i:\bvol\b)"#)
+    /// "Exercise I-1.", "Definition II-27.", "Theorem II-1 (Nullstellensatz)." at the start of a line.
+    private static let dashLabel = re(#"(?m)^[ \t]*("# + kinds + #")[ \t]+([IVX]{1,5})[ \t]?-[ \t]?(\d{1,3})(?:\.(?=[ \t]|$)|[ \t]+\((?=[^()\n]{2,}))"#)
+    /// "Example I-22", "Exercises I-5 and I-6": a kind word, then numbers like "I-22".
+    private static let dashRef = re(#"\b((?i:theorems?|propositions?|lemmas?|corollar(?:y|ies)|examples?|exercises?|definitions?|remarks?|conjectures?|claims?))[ \t]*\n?[ \t]*([IVX]{1,5}[ \t]?-[ \t]?\d{1,3})(?![\d\-])((?:\s*(?:,|and|or)\s+[IVX]{1,5}[ \t]?-[ \t]?\d{1,3}(?![\d\-]))*)"#)
+    private static let dashNumber = re(#"[IVX]{1,5}[ \t]?-[ \t]?\d{1,3}(?![\d\-])"#)
     /// A bibliography's heading, alone on its line.
     private static let bibHead = re(#"^(?i:references|bibliography|literature|works cited)\.?$"#)
     /// A bibliography entry's key at the start of its line: "[Har77]", "[1]", "[EGA IV]".
@@ -785,8 +796,36 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
             RefToken(pageIndex: p, range: t.range, text: s.substring(with: t.range), resolution: resolve(t, page: p))
         } + sectionTokens
         // Pages: "see p. 34" in the text; the numbers of contents and index pages.
-        let pages = pageTokens(p, s) + (listingTokens[p] ?? []) + citationTokens(p, s)
+        let pages = dashTokens(p, s) + pageTokens(p, s) + (listingTokens[p] ?? []) + citationTokens(p, s)
         return found + pages.filter { t in !found.contains { NSIntersectionRange($0.range, t.range).length > 0 } }
+    }
+
+    /// "Example I-22", "Exercises I-5 and I-6": statements numbered "I-22", when the book numbers
+    /// its statements that way. A kind word of another family than the target's goes nowhere.
+    private func dashTokens(_ p: Int, _ s: NSString) -> [RefToken] {
+        guard !dashTargets.isEmpty else { return [] }
+        var tokens: [RefToken] = []
+        for m in Self.dashRef.matches(in: s as String, range: NSRange(location: 0, length: s.length)) {
+            let kind = s.substring(with: m.range(at: 1))
+            var ranges = [NSRange(location: m.range.location, length: m.range(at: 2).location + m.range(at: 2).length - m.range.location)]
+            var numbers = [m.range(at: 2)]
+            if m.range(at: 3).length > 0 {
+                for n in Self.dashNumber.matches(in: s as String, range: m.range(at: 3)) { ranges.append(n.range); numbers.append(n.range) }
+            }
+            let cited = Self.inBrackets(s, m.range.location)
+            for (r, n) in zip(ranges, numbers) {
+                let key = s.substring(with: n).replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "\t", with: "")
+                let resolution: RefResolution
+                if cited { resolution = .refused("citation") }
+                else if let t = dashTargets[key] {
+                    if t.pageIndex == p && NSIntersectionRange(t.labelRange, r).length > 0 { resolution = .selfDefinition }
+                    else if Self.family(kind) != Self.family(t.kind) { resolution = .refused("kind mismatch") }
+                    else { resolution = .target(t) }
+                } else { resolution = .refused("not found") }
+                tokens.append(RefToken(pageIndex: p, range: r, text: s.substring(with: r), resolution: resolution))
+            }
+        }
+        return tokens
     }
 
     /// "[1]", "[Har77, II.3.4]", "[2, 5]": a work in the bibliography, when its first part is one
@@ -1068,11 +1107,14 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
                 for q in e.start..<max(e.start, end) { topOfPage[q] = e.top }
             }
             index.sectionTargets = sections
+            if !sections.isEmpty { index.sectionsSource = "the outline" }
             index.topOfPage = topOfPage
             index.topOfChapter = chapterTops
         }
         index.citeTargets = bibliography(texts)
+        index.dashTargets = dashLabels(texts)
         index.printedPages = printedPageNumbers(doc, texts: texts)
+        index.pagesSource = index.printedPages.isEmpty ? "none" : hasOwnPageLabels(doc) ? "the page labels" : "the page headers"
         index.listingTokens = listingTokens(doc, texts: texts, printed: index.printedPages)
         if index.sectionTargets.isEmpty { index.sectionsFromContents(texts) }
         return index
@@ -1152,8 +1194,27 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
             for q in e.start..<max(e.start, end) { topOfPage[q] = e.top }
         }
         sectionTargets = sections
+        sectionsSource = "the printed contents"
         self.topOfPage = topOfPage
         topOfChapter = chapterTops
+    }
+
+    // MARK: Statements numbered "I-27"
+
+    /// "Definition I-27." at the start of a line, by "I-27"; a number found twice is dropped, and
+    /// a book needs a handful of them.
+    static func dashLabels(_ texts: [String]) -> [String: RefTarget] {
+        var found: [String: [RefTarget]] = [:]
+        for (p, text) in texts.enumerated() {
+            let s = text as NSString
+            for m in dashLabel.matches(in: text, range: NSRange(location: 0, length: s.length)) {
+                let key = s.substring(with: m.range(at: 2)) + "-" + s.substring(with: m.range(at: 3))
+                let range = NSRange(location: m.range(at: 1).location, length: m.range(at: 3).location + m.range(at: 3).length - m.range(at: 1).location)
+                found[key, default: []].append(RefTarget(key: RefKey(scope: nil, ns: .statement, number: key), kind: s.substring(with: m.range(at: 1)), pageIndex: p, labelRange: range))
+            }
+        }
+        let once = found.compactMapValues { $0.count == 1 ? $0[0] : nil }
+        return once.count >= 5 ? once : [:]
     }
 
     // MARK: Bibliography
@@ -1197,10 +1258,15 @@ final class RefIndex: @unchecked Sendable {   // immutable once built
     /// Printed page numbers and the page each is on: from the document's page labels when it has
     /// its own ("i", "ii", …, "1", "2"), otherwise read from the numbers at the top or bottom of
     /// its pages. Empty when neither tells.
+    /// Whether the document labels its pages itself ("i", "ii", …, "1"), not just 1, 2, 3.
+    static func hasOwnPageLabels(_ doc: PDFDocument) -> Bool {
+        (0..<doc.pageCount).contains { i in doc.page(at: i)?.label.map { $0 != "\(i + 1)" } ?? false }
+    }
+
     static func printedPageNumbers(_ doc: PDFDocument, texts: [String]) -> [String: Int] {
         let n = doc.pageCount
         let labels = (0..<n).map { doc.page(at: $0)?.label }
-        if labels.enumerated().contains(where: { $0.element != nil && $0.element != "\($0.offset + 1)" }) {
+        if hasOwnPageLabels(doc) {
             var map: [String: Int] = [:], twice = Set<String>()
             for (i, l) in labels.enumerated() {
                 guard let l = l?.trimmingCharacters(in: .whitespaces).lowercased(), !l.isEmpty else { continue }

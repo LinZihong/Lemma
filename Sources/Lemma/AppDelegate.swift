@@ -164,6 +164,7 @@ enum MainMenu {
         m.addItem(item("Single Page", #selector(DocumentWindowController.setDisplayMode(_:)), "", tag: 0))
         m.addItem(item("Two Pages", #selector(DocumentWindowController.setDisplayMode(_:)), "", tag: 3))
         m.addItem(.separator())
+        m.addItem(item("Detected References…", #selector(DocumentWindowController.showDetectedReferences(_:)), "r", [.command, .option, .shift]))
         m.addItem(.separator())
         m.addItem(item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]))
         return m
