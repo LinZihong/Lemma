@@ -117,8 +117,24 @@ final class CommentCards {
 
     // MARK: Sync
 
+    private var resyncPending = false
+    /// Turns waited in a row for PDFKit to list the pages in view (a hidden window lists none ever).
+    private var resyncTries = 0
+
     func sync() {
         guard let reader, let doc = reader.document else { return }
+        // Right after a jump (outline, link, next note) PDFKit reports the move before it lists the
+        // pages now in view: it lists none. Nothing changes until it does, on the next turn of the
+        // run loop; otherwise every icon and card would go until something else moved the page.
+        if reader.visiblePages.isEmpty, doc.pageCount > 0, !reader.notesHidden, resyncTries < 5 {
+            if !resyncPending {
+                resyncPending = true
+                resyncTries += 1
+                DispatchQueue.main.async { [weak self] in self?.resyncPending = false; self?.sync() }
+            }
+            return
+        }
+        resyncTries = 0
         let host = reader.pageLayer
         var seen = Set<ObjectIdentifier>()
         var seenIcons = Set<ObjectIdentifier>()

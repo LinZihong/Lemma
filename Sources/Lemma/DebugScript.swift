@@ -946,6 +946,62 @@ enum SelfTest {
             }))
         }
 
+        // LEMMA_SELFTEST_JUMP=<page>: jump to the page as the outline does and report Lemma's icons
+        // there at once and a moment later, and PDFKit 26's own note layers (shown or hidden);
+        // then the right-click menu on a bare highlight while other text is selected.
+        if let target = ProcessInfo.processInfo.environment["LEMMA_SELFTEST_JUMP"].flatMap(Int.init) {
+            steps = Array(steps[..<openSteps])
+            func noteLayers(_ wc: DocumentWindowController) -> (shown: Int, hidden: Int) {
+                var shown = 0, hidden = 0
+                func walk(_ l: CALayer, _ inHidden: Bool) {
+                    let h = inHidden || l.isHidden
+                    if NSStringFromClass(type(of: l)) == "PDFPageLayerNoteEffect" { if h { hidden += 1 } else { shown += 1 } }
+                    l.sublayers?.forEach { walk($0, h) }
+                }
+                if let l = wc.reader.layer { walk(l, false) }
+                return (shown, hidden)
+            }
+            func report(_ label: String) {
+                guard let wc = wc(), let doc = wc.reader.document, let page = doc.page(at: target - 1) else { return }
+                var icons: [CGRect] = []
+                func walk(_ v: NSView) { for s in v.subviews { if s is NoteIconView, !s.isHidden { icons.append(s.convert(s.bounds, to: nil)) } else { walk(s) } } }
+                walk(wc.reader)
+                let notes = page.annotations.filter(Comments.hasCard)
+                let drawn = notes.filter { a in
+                    let want = wc.reader.convert(wc.reader.convert(a.type == "Text" ? Comments.stickyIcon(a) : Comments.passageIcon(a), from: page), to: nil)
+                    return icons.contains { $0.insetBy(dx: -2, dy: -2).intersects(want) }
+                }
+                let l = noteLayers(wc)
+                print("\(label): page \(target) has \(notes.count) notes, \(drawn.count) with Lemma's icon; PDFKit note layers shown \(l.shown), hidden \(l.hidden)")
+            }
+            steps.append((0.6, { report("before jump") }))
+            steps.append((0.2, {
+                guard let wc = wc(), let page = wc.reader.document?.page(at: target - 1) else { return }
+                wc.reader.go(to: page)
+                report("jump, same turn")
+                DispatchQueue.main.async { report("jump, next turn") }
+            }))
+            steps.append((0.6, { report("jump, 0.6 s later") }))
+            // The menu: a bare highlight made here, then other text selected, then right-clicks.
+            steps.append((0.3, {
+                guard let wc = wc(), let doc = wc.reader.document, let page = doc.page(at: target - 1),
+                      let words = page.selection(for: page.bounds(for: .mediaBox))?.selectionsByLine().filter({ ($0.string ?? "").count > 20 }),
+                      words.count > 3, let win = wc.window else { print("menu: no text"); return }
+                wc.reader.setCurrentSelection(words[1], animate: false)
+                wc.highlightSelection(nil)
+                wc.reader.setCurrentSelection(words[3], animate: false)
+                func titles(at r: CGRect) -> [String] {
+                    let at = wc.reader.convert(wc.reader.convert(CGPoint(x: r.midX, y: r.midY), from: page), to: nil)
+                    guard let ev = NSEvent.mouseEvent(with: .rightMouseDown, location: at, modifierFlags: [], timestamp: 0, windowNumber: win.windowNumber,
+                                                      context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return [] }
+                    return wc.reader.menu(for: ev)?.items.filter { !$0.isSeparatorItem && !$0.isSectionHeader }.map(\.title).filter { !$0.isEmpty } ?? []
+                }
+                print("menu on the bare highlight, other text selected:", titles(at: words[1].bounds(for: page)).prefix(5))
+                print("menu on the selection:", titles(at: words[3].bounds(for: page)).prefix(5))
+            }))
+            steps.append((0.3, { exit(0) }))
+        }
+
         // Each step runs its delay after the previous one finished (slow steps never bunch the rest).
         func run(_ i: Int) {
             guard i < steps.count else { return }

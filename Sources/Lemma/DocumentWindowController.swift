@@ -884,9 +884,16 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             return items
         }
         var items: [NSMenuItem] = []
-        let bare = page.flatMap { p in p.annotations.last(where: { Comments.markupTypes.contains($0.type ?? "")
+        var bare = page.flatMap { p in p.annotations.last(where: { Comments.markupTypes.contains($0.type ?? "")
             && Comments.lineRects(of: $0).contains { $0.contains(point) } }) }
-        if let sel = reader.currentSelection, !(sel.string ?? "").isEmpty {
+        let selection = reader.currentSelection.flatMap { ($0.string ?? "").isEmpty ? nil : $0 }
+        // One thing is clicked, so one set of items (and one colour row): the selection when the
+        // click is on it, else a bare highlight under the click, else a selection elsewhere.
+        if bare != nil, let selection, let page {
+            let onSelection = selection.selectionsByLine().contains { $0.pages.contains(page) && $0.bounds(for: page).insetBy(dx: -2, dy: -2).contains(point) }
+            if onSelection { bare = nil }
+        }
+        if bare == nil, selection != nil {
             items.append(ClosureMenuItem(title: "Add Note to Selection") { [weak self] in self?.addComment(nil) })
             // Highlight in the colour clicked, this once (the pen colour stays as it is).
             items += colorRow("Highlight", marked: nil) { [weak self] c in self?.highlightSelection(color: c) }

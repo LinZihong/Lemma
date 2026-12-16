@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ObjectiveC
+import QuartzCore
 import PDFKit
 
 /// A note's popup: the box other readers open to show the note's text.
@@ -66,6 +67,33 @@ final class NotePopups {
         if !class_addMethod(cls, sel, imp, method_getTypeEncoding(m)) { method_setImplementation(m, imp) }
     }
 
+    private static var noteLayersHidden = false
+
+    /// PDFKit on macOS 26 shows a note's icon as a layer of its own over the page (a
+    /// `PDFPageLayerNoteEffect`, in the popup's box), not in the drawing clipped above. It does so
+    /// for every note PDFKit knows has a popup, linked in the file, even with the popup off the
+    /// page. Where Lemma draws its own icon that layer is hidden; for a note Lemma shows no icon
+    /// for (an empty note of another app's) it stays.
+    static func hidePDFKitNoteLayers() {
+        guard !noIconClip, !noteLayersHidden else { return }
+        noteLayersHidden = true
+        guard let cls = NSClassFromString("PDFPageLayerNoteEffect") else { return }   // not on macOS 27
+        typealias Update = @convention(c) (AnyObject, Selector) -> Void
+        let sel = NSSelectorFromString("update")
+        guard let m = class_getInstanceMethod(cls, sel) else { return }
+        let original = unsafeBitCast(method_getImplementation(m), to: Update.self)
+        let annotationSel = NSSelectorFromString("annotation")
+        let block: @convention(block) (AnyObject) -> Void = { obj in
+            original(obj, sel)
+            guard let layer = obj as? CALayer, layer.responds(to: annotationSel),
+                  let a = layer.perform(annotationSel)?.takeUnretainedValue() as? PDFAnnotation else { return }
+            let hide = Comments.hasCard(a)
+            if layer.isHidden != hide { layer.isHidden = hide }
+        }
+        let imp = imp_implementationWithBlock(block)
+        if !class_addMethod(cls, sel, imp, method_getTypeEncoding(m)) { method_setImplementation(m, imp) }
+    }
+
     private struct Kept {
         let note: PDFAnnotation
         let popup: PDFAnnotation
@@ -84,6 +112,7 @@ final class NotePopups {
     func detach(in doc: PDFDocument) -> Bool {
         // Notes Lemma makes are PDFAnnotation itself.
         NotePopups.clipPDFKitIcon(of: PDFAnnotation(bounds: .zero, forType: .highlight, withProperties: nil))
+        NotePopups.hidePDFKitNoteLayers()
         kept = []
         guard !NotePopups.keepOnPages else { return true }
         let before = NotePopups.state(of: doc)
