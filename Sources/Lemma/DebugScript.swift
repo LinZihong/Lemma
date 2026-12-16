@@ -19,6 +19,39 @@ enum SelfTest {
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: turnOn)
         }
+        // LEMMA_WINDOW_TEST=<pdf>:<pdf>:…: opens each in turn and reports where its window went, then
+        // closes them all and opens the first again (its window should come back where it was).
+        if let list = ProcessInfo.processInfo.environment["LEMMA_WINDOW_TEST"] {
+            setvbuf(stdout, nil, _IOLBF, 0)
+            let files = list.split(separator: ":").map { URL(fileURLWithPath: String($0)) }
+            func frames() -> String {
+                NSApp.orderedWindows.compactMap { w in (w.windowController as? DocumentWindowController).map { _ in "\(w.title) \(NSStringFromRect(w.frame))" } }.joined(separator: " | ")
+            }
+            var t = 1.0
+            for f in files {
+                DispatchQueue.main.asyncAfter(deadline: .now() + t) {
+                    NSDocumentController.shared.openDocument(withContentsOf: f, display: true) { _, _, _ in print("window test: opened \(f.lastPathComponent): \(frames())") }
+                }
+                t += 1.2
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + t) {
+                if let w = NSApp.orderedWindows.first(where: { $0.windowController is DocumentWindowController }) {
+                    w.setFrame(NSRect(x: 140, y: 120, width: 700, height: 640), display: true)
+                    print("window test: resized front to \(NSStringFromRect(w.frame))")
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + t + 0.8) {
+                for d in NSDocumentController.shared.documents { d.close() }
+                print("window test: closed all")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + t + 1.6) {
+                for f in [files.last!, files.first!] {
+                    NSDocumentController.shared.openDocument(withContentsOf: f, display: true) { _, _, _ in print("window test: reopened \(f.lastPathComponent): \(frames())") }
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + t + 4) { exit(0) }
+            return
+        }
         guard let dir = ProcessInfo.processInfo.environment["LEMMA_SELFTEST"] else { return }
         setvbuf(stdout, nil, _IOLBF, 0)
         // Keep timers honest while running in the background (no App Nap).
