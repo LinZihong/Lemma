@@ -8,6 +8,33 @@
 
 Lemma looks and works like Preview, so there is nothing new to learn. What it adds is what Preview lacks when you read papers and textbooks: typeset notes, references you can follow, and a memory of where you have been. Your notes stay ordinary PDF annotations, so other readers show them too.
 
+## Install
+
+Lemma needs **macOS 26 or later on a Mac with Apple silicon**. There are two ways to get it.
+
+### Download
+
+1. Download `Lemma-1.0.zip` from the [latest release](https://github.com/LinZihong/Lemma/releases/latest), unzip it and move **Lemma** to your Applications folder.
+2. Open it. This build is not yet notarized by Apple, so the first time macOS says it cannot verify Lemma: click **Done**.
+3. Open **System Settings › Privacy & Security**, scroll down to the message about Lemma and click **Open Anyway**, then confirm.
+
+You only do this once; after that Lemma opens like any other app.
+
+### Build it yourself
+
+A copy you build on your own Mac opens without any warning. You need Xcode, or Apple's much smaller command line tools: run `xcode-select --install` in Terminal if you have neither. Then:
+
+```sh
+git clone https://github.com/LinZihong/Lemma.git
+cd Lemma
+./build.sh
+mv build.noindex/Lemma.app /Applications/
+```
+
+Or ask your coding agent (Claude Code, for example):
+
+> Clone https://github.com/LinZihong/Lemma, build it with `./build.sh`, and move `build.noindex/Lemma.app` to my Applications folder.
+
 ---
 
 ## What makes it different
@@ -75,10 +102,6 @@ The **Notes** sidebar lists every note in reading order, typeset, with a filter.
 - **Sticky notes**: Preview lists notes placed "anywhere" (sticky notes) but does not let you edit those written by Lemma, so edit them in Lemma.
 - **Protected PDFs**: a signed PDF, or one whose permissions forbid comments, opens read-only. Encrypted PDFs that allow comments work normally and stay encrypted.
 - **What Lemma writes**: notes and highlights, their pop-ups, `/LemmaCard` on a note whose card you moved, and `/LemmaMacros` for the paper's macros. Other readers ignore the last two. Nothing else in the PDF changes.
-
-## Requirements
-
-macOS 26 or later, on Apple silicon. Lemma is not on the App Store yet: build it from source (below).
 
 ---
 
