@@ -4,10 +4,24 @@ import PDFKit
 private extension NSToolbarItem.Identifier {
     static let history = Self("history")
     static let zoom = Self("zoom")
-    static let highlight = Self("highlight")
-    static let comment = Self("comment")
+    static let pen = Self("pen")
     static let search = Self("search")
     static let searchButton = Self("searchButton")
+}
+
+/// The colour of the toolbar's Highlight and Note buttons, ⌃⌘H and ⌃⌘N (one for both): picked
+/// from either button's menu, it lasts until Lemma quits; otherwise it is the default from Settings.
+enum PenColor {
+    private static var picked: NoteColor?
+    static var current: NoteColor { picked ?? Settings.noteColor }
+    static func pick(_ c: NoteColor) {
+        picked = c
+        NotificationCenter.default.post(name: .lemmaPenColorChanged, object: nil)
+    }
+}
+
+extension Notification.Name {
+    static let lemmaPenColorChanged = Notification.Name("LemmaPenColorChanged")
 }
 
 final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate,
@@ -19,6 +33,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     let split = LemmaSplitViewController()
     private var searchItem: NSSearchToolbarItem?
     private weak var historyItem: NSToolbarItemGroup?
+    /// Highlight | Note | colour: one group in the toolbar, its icons in the pen colour.
+    private weak var penControl: NSSegmentedControl?
     private var searchResults: [PDFSelection] = []
     private var searchIndex = 0
     private var lastQuery = ""
@@ -120,6 +136,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(pageChanged), name: .PDFViewPageChanged, object: reader)
         nc.addObserver(self, selector: #selector(settingsChanged), name: .lemmaSettingsChanged, object: nil)
+        nc.addObserver(self, selector: #selector(penColorChanged), name: .lemmaPenColorChanged, object: nil)
         nc.addObserver(forName: .PDFViewScaleChanged, object: reader, queue: .main) { [weak self] _ in
             guard let self, let a = self.reader.selectedComment, let page = a.page else { return }
             // Zooming keeps a selected note in view.
@@ -159,7 +176,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, .history, .flexibleSpace, .zoom, .highlight, .comment, .searchButton]
+        [.toggleSidebar, .sidebarTrackingSeparator, .history, .flexibleSpace, .zoom, .pen, .searchButton]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -190,12 +207,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                                            target: self, action: #selector(zoomGroup(_:)))
             group.label = "Zoom"
             return group
-        case .highlight:
-            return button(id, "Highlight", "highlighter", #selector(highlightSelection(_:)),
-                          tip: "Highlight the selected text (⌃⌘H)")
-        case .comment:
-            return button(id, "Note", "plus.bubble", #selector(addComment(_:)),
-                          tip: "Add a note to the selection, or anywhere (⌃⌘N)")
+        case .pen:
+            return penGroup(id)
         case .searchButton:
             // Search starts as a button and becomes a field when you search.
             return button(id, "Search", "magnifyingglass", #selector(focusSearch(_:)), tip: "Search (⌘F)")
@@ -228,6 +241,80 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         item.action = action
         item.toolTip = tip
         return item
+    }
+
+    /// Highlight and Note side by side with the colour they use (one for both, until Lemma quits):
+    /// the last segment, a bar of the colour and an arrow, picks it.
+    private func penGroup(_ id: NSToolbarItem.Identifier) -> NSToolbarItem {
+        let seg = NSSegmentedControl(images: penImages(), trackingMode: .momentary, target: self, action: #selector(penSegment(_:)))
+        seg.setToolTip("Highlight the selected text (⌃⌘H)", forSegment: 0)
+        seg.setToolTip("Add a note to the selection, or anywhere (⌃⌘N)", forSegment: 1)
+        seg.setToolTip("Colour of highlights and notes", forSegment: 2)
+        penControl = seg
+        let item = NSToolbarItem(itemIdentifier: id)
+        item.view = seg
+        item.label = "Highlight and Note"
+        item.paletteLabel = "Highlight and Note"
+        // When the toolbar is too narrow, the same three things as a menu.
+        let form = NSMenuItem(title: "Highlight and Note", action: nil, keyEquivalent: "")
+        form.submenu = NSMenu()
+        form.submenu?.delegate = self
+        item.menuFormRepresentation = form
+        return item
+    }
+
+    @objc private func penSegment(_ seg: NSSegmentedControl) {
+        switch seg.selectedSegment {
+        case 0: highlightSelection(nil)
+        case 1: addComment(nil)
+        case 2:
+            // The colour menu opens under the colour segment.
+            let x = (0..<2).reduce(CGFloat(0)) { $0 + seg.width(forSegment: $1) }
+            let left = x > 0 ? x : seg.bounds.width * 0.62
+            penColorMenu().popUp(positioning: nil, at: NSPoint(x: left, y: seg.isFlipped ? seg.bounds.maxY + 6 : -6), in: seg)
+        default: break
+        }
+    }
+
+    private func penColorMenu() -> NSMenu {
+        let menu = NSMenu()
+        for c in NoteColor.allCases {
+            let it = ClosureMenuItem(title: c.title) { PenColor.pick(c) }
+            it.image = Swatch.image(c, diameter: 10)
+            it.state = c == PenColor.current ? .on : .off
+            menu.addItem(it)
+        }
+        return menu
+    }
+
+    /// Pen (its ink line in the colour), a filled note bubble in the colour, and the picker: a bar
+    /// of the colour with an arrow. Drawn when shown, so black and white follow the appearance.
+    private func penImages() -> [NSImage] {
+        let c = PenColor.current.accent
+        func drawn(_ desc: String, width: CGFloat = 24, _ body: @escaping (NSRect) -> Void) -> NSImage {
+            let img = NSImage(size: NSSize(width: width, height: 20), flipped: false) { r in body(r); return true }
+            img.accessibilityDescription = desc
+            return img
+        }
+        func sym(_ name: String, _ cfg: NSImage.SymbolConfiguration, in r: NSRect, point: CGFloat = 15) {
+            guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: point, weight: .regular).applying(cfg)) else { return }
+            let s = img.size
+            img.draw(in: NSRect(x: r.midX - s.width / 2, y: r.midY - s.height / 2, width: s.width, height: s.height))
+        }
+        let pen = drawn("Highlight") { r in
+            let ink = NSColor.labelColor.usingColorSpace(.sRGB) ?? .black
+            sym("highlighter", NSImage.SymbolConfiguration(paletteColors: [ink, c]), in: r, point: 17)
+        }
+        let note = drawn("Note") { r in sym("text.bubble.fill", NSImage.SymbolConfiguration(paletteColors: [c]), in: r) }
+        let picker = drawn("Colour", width: 26) { r in
+            c.setFill()
+            NSBezierPath(roundedRect: NSRect(x: r.minX + 1, y: r.midY - 2, width: 12, height: 4), xRadius: 2, yRadius: 2).fill()
+            let arrow = NSColor.secondaryLabelColor.usingColorSpace(.sRGB) ?? .gray
+            sym("chevron.down", NSImage.SymbolConfiguration(paletteColors: [arrow]).applying(.init(pointSize: 9, weight: .semibold)),
+                in: NSRect(x: r.maxX - 10, y: r.minY, width: 10, height: r.height), point: 9)
+        }
+        return [pen, note, picker]
     }
 
     // MARK: Window
@@ -264,6 +351,12 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     @objc private func settingsChanged() {
         reader.cards.reset()
         notesList.reload()
+        penColorChanged() // the default colour may have changed
+    }
+
+    @objc private func penColorChanged() {
+        guard let seg = penControl else { return }
+        for (i, img) in penImages().enumerated() { seg.setImage(img, forSegment: i) }
     }
 
     private func notesChanged() {
@@ -467,7 +560,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         commitEditing()
         if let sel = reader.currentSelection, let text = sel.string,
            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let page = sel.pages.first,
-           let h = Comments.makeHighlight(for: sel, on: page, color: Settings.noteColor) {
+           let h = Comments.makeHighlight(for: sel, on: page, color: PenColor.current) {
             reader.clearSelection()
             page.addAnnotation(h)
             beginEditing(h, isNew: true)
@@ -478,7 +571,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     }
 
     func reader(_ view: ReaderView, placeCommentAt point: CGPoint, on page: PDFPage) {
-        let t = Comments.makeSticky(at: point, color: Settings.noteColor)
+        let t = Comments.makeSticky(at: point, color: PenColor.current)
         page.addAnnotation(t)
         beginEditing(t, isNew: true)
     }
@@ -504,8 +597,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         }
         ed.onColor = { [weak self, weak a] c in
             guard let self, let a else { return }
-            self.setColor(c, of: a, undoable: !isNew)
-            if isNew { Settings.noteColor = c }
+            self.setColor(c, of: a, undoable: !isNew) // the pen colour stays as it is
         }
         ed.onResize = { [weak self] in self?.positionEditor() }
         editor = ed
@@ -654,10 +746,12 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         notesChanged()
     }
 
-    @objc func highlightSelection(_ sender: Any?) {
+    @objc func highlightSelection(_ sender: Any?) { highlightSelection(color: PenColor.current) }
+
+    func highlightSelection(color: NoteColor) {
         if refuseIfReadOnly() { return }
         guard let sel = reader.currentSelection, !(sel.string ?? "").isEmpty, let page = sel.pages.first,
-              let h = Comments.makeHighlight(for: sel, on: page, color: Settings.noteColor) else { NSSound.beep(); return }
+              let h = Comments.makeHighlight(for: sel, on: page, color: color) else { NSSound.beep(); return }
         reader.clearSelection()
         insert([(h, page)], action: "Highlight")
     }
@@ -742,18 +836,25 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     /// Back is about references: it appears once you have followed a link in the paper.
     func readerWillFollowLink(_ view: ReaderView) { trail.departing() }
 
-    /// A "Color" submenu for a note or highlight, with Lemma's colours (undoable).
-    private func colorMenu(for a: PDFAnnotation) -> NSMenuItem {
-        let colorItem = NSMenuItem(title: "Color", action: nil, keyEquivalent: "")
-        let colors = NSMenu()
-        for c in NoteColor.allCases {
-            let it = ClosureMenuItem(title: c.title) { [weak self] in self?.setColor(c, of: a) }
-            it.image = Swatch.image(c, diameter: 10)
-            it.state = c == Comments.color(a) ? .on : .off
-            colors.addItem(it)
+    /// Lemma's colours as one row of dots in the menu itself (as Finder shows tags), under a small
+    /// heading: one click picks, with no submenu. `marked` is shown as the current colour.
+    private func colorRow(_ title: String, marked: NoteColor?, pick: @escaping (NoteColor) -> Void) -> [NSMenuItem] {
+        let colors = NoteColor.allCases
+        let palette = NSMenu.palette(colors: colors.map(\.accent), titles: colors.map(\.title)) { menu in
+            guard let item = menu.selectedItems.first, let i = menu.items.firstIndex(of: item),
+                  colors[i] != marked else { return }
+            pick(colors[i])
         }
-        colorItem.submenu = colors
-        return colorItem
+        palette.selectionMode = .selectOne
+        if let marked, let i = colors.firstIndex(of: marked) { palette.items[i].state = .on }
+        let row = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        row.submenu = palette
+        return [NSMenuItem.sectionHeader(title: title), row]
+    }
+
+    /// The colour of a note or highlight, changed in one click (undoable).
+    private func colorRow(for a: PDFAnnotation) -> [NSMenuItem] {
+        colorRow("Color", marked: Comments.color(a)) { [weak self] c in self?.setColor(c, of: a) }
     }
 
     func readerContextMenu(_ view: ReaderView, for comment: PDFAnnotation?, at point: CGPoint, on page: PDFPage?) -> [NSMenuItem] {
@@ -762,7 +863,6 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             var items: [NSMenuItem] = []
             items.append(ClosureMenuItem(title: isOpen(a) ? "Close Note" : "Open Note") { [weak self] in self?.reader(view, toggle: a) })
             items.append(ClosureMenuItem(title: "Edit Note") { [weak self] in self?.beginEditing(a, isNew: false) })
-            items.append(colorMenu(for: a))
             items.append(ClosureMenuItem(title: "Copy LaTeX Source") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(Comments.source(a), forType: .string)
@@ -772,6 +872,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                     self?.moveCard(a, to: nil, from: Comments.cardTopLeft(a))
                 })
             }
+            items.append(.separator())
+            items += colorRow(for: a)
             items.append(.separator())
             if a.type != "Text" {
                 items.append(ClosureMenuItem(title: "Remove Note, Keep Highlight") { [weak self] in self?.removeNote(from: a) })
@@ -786,7 +888,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             && Comments.lineRects(of: $0).contains { $0.contains(point) } }) }
         if let sel = reader.currentSelection, !(sel.string ?? "").isEmpty {
             items.append(ClosureMenuItem(title: "Add Note to Selection") { [weak self] in self?.addComment(nil) })
-            items.append(ClosureMenuItem(title: "Highlight") { [weak self] in self?.highlightSelection(nil) })
+            // Highlight in the colour clicked, this once (the pen colour stays as it is).
+            items += colorRow("Highlight", marked: nil) { [weak self] c in self?.highlightSelection(color: c) }
         } else if let page, bare == nil {
             items.append(ClosureMenuItem(title: "Add Note Here") { [weak self] in
                 self?.reader(view, placeCommentAt: point, on: page)
@@ -795,7 +898,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         // A bare highlight: add a note to it, or remove it.
         if let page, let hl = bare {
             items.append(ClosureMenuItem(title: "Add Note to Highlight") { [weak self] in self?.beginEditing(hl, isNew: false) })
-            items.append(colorMenu(for: hl))
+            items += colorRow(for: hl)
             items.append(ClosureMenuItem(title: "Remove Highlight") { [weak self] in self?.remove([(hl, page)], action: "Remove Highlight") })
         }
         return items
@@ -1285,6 +1388,22 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             return true
         default:
             return true
+        }
+    }
+}
+
+/// The toolbar's Highlight-and-Note group as a menu, when the toolbar is too narrow to show it.
+extension DocumentWindowController: NSMenuDelegate {
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        menu.addItem(ClosureMenuItem(title: "Highlight") { [weak self] in self?.highlightSelection(nil) })
+        menu.addItem(ClosureMenuItem(title: "Add Note") { [weak self] in self?.addComment(nil) })
+        menu.addItem(.separator())
+        for c in NoteColor.allCases {
+            let it = ClosureMenuItem(title: c.title) { PenColor.pick(c) }
+            it.image = Swatch.image(c, diameter: 10)
+            it.state = c == PenColor.current ? .on : .off
+            menu.addItem(it)
         }
     }
 }
