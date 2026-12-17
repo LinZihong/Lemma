@@ -1,9 +1,12 @@
 #!/bin/sh
 # Builds Lemma.app (release, ad-hoc signed) into ./build.noindex/Lemma.app
+# UNIVERSAL=1 ./build.sh builds one app for both Apple silicon and Intel (needs full Xcode).
 set -e
 cd "$(dirname "$0")"
-swift build -c release >/tmp/lemma-build.log 2>&1 || { sed "s/\x1b\[[0-9;]*m//g" /tmp/lemma-build.log | grep -E "^/.*error:" | sed "s#.*/Sources/#Sources/#" | sort -u | head -20; echo "BUILD FAILED"; exit 1; }
-BIN=$(swift build -c release --show-bin-path)/Lemma
+ARCHS=""
+[ "$UNIVERSAL" = 1 ] && ARCHS="--arch arm64 --arch x86_64"
+swift build -c release $ARCHS >/tmp/lemma-build.log 2>&1 || { sed "s/\x1b\[[0-9;]*m//g" /tmp/lemma-build.log | grep -E "^/.*error:" | sed "s#.*/Sources/#Sources/#" | sort -u | head -20; echo "BUILD FAILED"; exit 1; }
+BIN=$(swift build -c release $ARCHS --show-bin-path)/Lemma
 APP=build.noindex/Lemma.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Fonts"
@@ -31,4 +34,4 @@ cp build.noindex/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1
 # Only the installed copy (~/Applications) should show up as an app; not this build output.
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$PWD/$APP" >/dev/null 2>&1 || true
-echo "Built $APP"
+echo "Built $APP ($(lipo -archs "$APP/Contents/MacOS/Lemma"))"

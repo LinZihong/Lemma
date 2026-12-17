@@ -10,7 +10,7 @@ Lemma looks and works like Preview, so there is nothing new to learn. What it ad
 
 ## Install
 
-Lemma needs **macOS 26 or later on a Mac with Apple silicon**. There are two ways to get it.
+Lemma needs **macOS 26 or later**, on a Mac with Apple silicon or an Intel processor. There are two ways to get it.
 
 ### Download
 
@@ -111,6 +111,7 @@ To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md); coding agents start from 
 
 ```sh
 ./build.sh            # → build.noindex/Lemma.app (ad-hoc signed; ".noindex" keeps it out of Spotlight)
+UNIVERSAL=1 ./build.sh   # the same, for both Apple silicon and Intel (needs full Xcode)
 ```
 
 - `Resources/lemma-mathjax.js` is generated from `mathjax/entry.js` by `mathjax/build-mathjax.sh`; only that step needs node.
