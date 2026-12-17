@@ -8,8 +8,6 @@ enum RenderTest {
         Settings.registerDefaults()
         Fonts.registerBundled()
         guard let doc = PDFDocument(url: URL(fileURLWithPath: path)) else { print("cannot open"); exit(2) }
-        let migrated = Comments.migrateLegacy(in: doc)
-        print("migrated legacy notes: \(migrated)")
         for i in 0..<doc.pageCount {
             for a in doc.page(at: i)!.annotations {
                 let card = Comments.cardTopLeft(a).map { " card=\(Int($0.x)),\(Int($0.y))" } ?? ""

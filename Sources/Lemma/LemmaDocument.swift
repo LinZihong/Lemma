@@ -27,16 +27,10 @@ final class LemmaDocument: NSDocument {
                           userInfo: [NSLocalizedDescriptionKey: "This file doesn’t look like a valid PDF."])
         }
         readOnlyReason = LemmaDocument.readOnlyReason(for: doc)
-        // Comments from earlier Lemma versions become standard notes.
-        let migrated = readOnlyReason == nil && Comments.migrateLegacy(in: doc)
         // Before sticky notes are resized for the screen: their popups are matched by their box.
         // Should taking popups off the pages change a note, the file is read again as it is.
-        if !popups.detach(in: doc), let again = PDFDocument(data: data) {
-            doc = again
-            if readOnlyReason == nil { _ = Comments.migrateLegacy(in: doc) }
-        }
+        if !popups.detach(in: doc), let again = PDFDocument(data: data) { doc = again }
         pdf = doc
-        if migrated { DispatchQueue.main.async { self.updateChangeCount(.changeDone) } }
     }
 
     static func readOnlyReason(for doc: PDFDocument) -> String? {
