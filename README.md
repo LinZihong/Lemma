@@ -113,6 +113,7 @@ The **Notes** sidebar lists every note in reading order, typeset, with a filter.
 
 - `Resources/lemma-mathjax.js` is generated from `mathjax/entry.js` by `mathjax/build-mathjax.sh`; only that step needs node.
 - The app icon is drawn by `tools/make-icon.swift`, a homage to Grothendieck's 1971 Riemann–Roch note, drawn from scratch (`docs/icon.png` is a copy at 512 px for this page). Other designs are in `tools/icon-proposals/`.
+- [docs/BEHAVIOR.md](docs/BEHAVIOR.md) lists what Lemma does that must not change by accident. `tools/regress.sh <base> [<head>]` builds both commits and compares them (self-test report, saved files, snapshots, `tools/popups`), then prints PASS or FAIL; run it before merging, on macOS 26 and 27.
 - `tools/selftest.sh [outdir]` drives the UI on a copy of the sample paper (add, edit, open and close, colour, drag, delete, undo, search, reading copy, save, reopen) and writes snapshots; `tools/realshots.sh` runs it on screen.
 - `tools/popups/` checks that saved files keep every note linked to its pop-up.
 - `Lemma --inspect file.pdf` lists a file's annotations as Lemma reads them; `Lemma --font-sheet out.png` renders one note in every font.
