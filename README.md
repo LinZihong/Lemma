@@ -107,6 +107,8 @@ The **Notes** sidebar lists every note in reading order, typeset, with a filter.
 
 ## For developers
 
+To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md); coding agents start from [AGENTS.md](AGENTS.md).
+
 ```sh
 ./build.sh            # → build.noindex/Lemma.app (ad-hoc signed; ".noindex" keeps it out of Spotlight)
 ```
