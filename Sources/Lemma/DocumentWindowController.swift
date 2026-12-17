@@ -871,16 +871,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     /// Lemma's colours as one row of dots in the menu itself (as Finder shows tags), under a small
     /// heading: one click picks, with no submenu. `marked` is shown as the current colour.
     private func colorRow(_ title: String, marked: NoteColor?, pick: @escaping (NoteColor) -> Void) -> [NSMenuItem] {
-        let colors = NoteColor.allCases
-        let palette = NSMenu.palette(colors: colors.map(\.accent), titles: colors.map(\.title)) { menu in
-            guard let item = menu.selectedItems.first, let i = menu.items.firstIndex(of: item),
-                  colors[i] != marked else { return }
-            pick(colors[i])
-        }
-        palette.selectionMode = .selectOne
-        if let marked, let i = colors.firstIndex(of: marked) { palette.items[i].state = .on }
         let row = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        row.submenu = palette
+        row.view = SwatchRowView(colors: NoteColor.allCases, marked: marked, pick: pick)
         return [NSMenuItem.sectionHeader(title: title), row]
     }
 
@@ -926,9 +918,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             if onSelection { bare = nil }
         }
         if bare == nil, selection != nil {
-            items.append(ClosureMenuItem(title: "Add Note to Selection") { [weak self] in self?.addComment(nil) })
-            // Highlight in the colour clicked, this once (the pen colour stays as it is).
+            // Highlight in the colour clicked, this once (the pen colour stays as it is); first, as
+            // the thing most often wanted for a selection.
             items += colorRow("Highlight", marked: nil) { [weak self] c in self?.highlightSelection(color: c) }
+            items.append(.separator())
+            items.append(ClosureMenuItem(title: "Add Note to Selection") { [weak self] in self?.addComment(nil) })
         } else if let page, bare == nil {
             items.append(ClosureMenuItem(title: "Add Note Here") { [weak self] in
                 self?.reader(view, placeCommentAt: point, on: page)
