@@ -986,7 +986,13 @@ enum SelfTest {
                 wc.addComment(nil)
                 wc.debugType("note?")
             }))
-            steps.append((0.3, { report("editing") }))
+            steps.append((0.3, { report("editing"); snap("fresh-0-editing") }))
+            // The editor takes the note's colour: picked from its swatches, as a reader does.
+            steps.append((0.3, {
+                guard let ed = wc()?.debugEditor else { return }
+                ed.setColor(.blue); ed.onColor?(.blue)
+            }))
+            steps.append((0.3, { snap("fresh-0-editing-blue") }))
             steps.append((0.3, { wc()?.commitEditing() }))
             steps.append((0.6, { report("committed"); snap("fresh-1-committed") }))
             steps.append((0.3, { wc()?.reader.select(nil) }))

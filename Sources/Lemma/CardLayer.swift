@@ -182,7 +182,9 @@ final class CommentCards {
                         v.update(frame: rect, map: map, preamble: Settings.preamble(for: doc))
                         continue
                     }
-                    guard Comments.hasCard(a) else { continue }
+                    // A passage still being written for the first time has no text yet, so it is no
+                    // note yet; it shows its icon all the same, as a sticky note does, beside its editor.
+                    guard Comments.hasCard(a) || (a === editing && Comments.markupTypes.contains(a.type ?? "")) else { continue }
                     // Every note shows the icon Preview shows beside a marked passage with a note, drawn
                     // by Lemma: PDFKit draws a sticky note as a jagged bitmap (black with no colour), and
                     // draws its passage icon only on some systems and only after it reloads the note.
@@ -467,9 +469,9 @@ final class CommentEditor: NSView, NSTextViewDelegate {
         super.init(frame: NSRect(x: 0, y: 0, width: CommentEditor.minWidth, height: 100))
         wantsLayer = true
         layer?.cornerRadius = 10
-        layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
-        layer?.borderColor = NSColor.separatorColor.cgColor
         layer?.borderWidth = 0.5
+        // Tinted in the note's colour, like its card (set in setColor), so it is light in dark mode too.
+        appearance = NSAppearance(named: .aqua)
         shadow = NSShadow()
         layer?.shadowColor = NSColor.black.cgColor
         layer?.shadowOpacity = 0.18
@@ -563,6 +565,9 @@ final class CommentEditor: NSView, NSTextViewDelegate {
     var preferredHeight: CGFloat { textHeight.constant + 10 + 6 + footerHeight + 8 }
 
     func setColor(_ color: NoteColor) {
+        // The note's colour, as its typeset card has it.
+        layer?.backgroundColor = color.cardFill
+        layer?.borderColor = color.cardEdge
         for b in swatches {
             let c = NoteColor(rawValue: b.identifier?.rawValue ?? "") ?? .yellow
             b.image = Swatch.image(c, diameter: 12, selected: c == color, framed: true)
