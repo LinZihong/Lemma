@@ -10,7 +10,11 @@ Lemma looks and works like Preview, so there is nothing new to learn. What it ad
 
 ## Install
 
-Lemma needs **macOS 26 or later**, on a Mac with Apple silicon or an Intel processor. There are two ways to get it.
+Lemma needs **macOS 26 or later**, on a Mac with Apple silicon or an Intel processor.
+
+On an older system, macOS 15 Sequoia, try the [`intel-macos15` branch of cconn30/Lemma](https://github.com/cconn30/Lemma/tree/intel-macos15), a fork: you build it yourself, and it draws the standard macOS controls where Lemma uses Liquid Glass.
+
+There are two ways to get it.
 
 ### Download
 
