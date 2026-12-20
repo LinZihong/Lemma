@@ -18,7 +18,7 @@ There are two ways to get it.
 
 ### Download
 
-1. Download `Lemma-1.0.zip` from the [latest release](https://github.com/LinZihong/Lemma/releases/latest), unzip it and move **Lemma** to your Applications folder.
+1. From the [latest release](https://github.com/LinZihong/Lemma/releases/latest), download the file ending in `-apple-silicon.zip` on a Mac with Apple silicon, or the one ending in `-universal.zip` on an Intel Mac (it runs on both). Unzip it and move **Lemma** to your Applications folder.
 2. Open it. This build is not yet notarized by Apple, so the first time macOS says it cannot verify Lemma: click **Done**.
 3. Open **System Settings › Privacy & Security**, scroll down to the message about Lemma and click **Open Anyway**, then confirm.
 
