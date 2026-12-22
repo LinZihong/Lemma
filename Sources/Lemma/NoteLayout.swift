@@ -168,7 +168,7 @@ final class NoteLayout {
             case .paragraph(let inlines, let indent, let label):
                 let attr = attributed(inlines, definitions: definitions)
                 let left = CGFloat(indent) * indentStep
-                if first == false { previousDescent += 0.35 * fs }
+                if !first { y += 0.35 * fs }
                 placeParagraph(attr, indent: left, label: label, maxWidth: maxWidth, y: &y,
                                previousDescent: &previousDescent, first: first, contentWidth: &contentWidth)
             }
@@ -210,9 +210,8 @@ final class NoteLayout {
             if first && isFirstLine && y == 0 {
                 y = ascent
             } else {
-                // TeX-like baselineskip with lineskip fallback for tall math.
-                y += max(1.25 * fs, previousDescent + ascent + 0.12 * fs)
-                    - (isFirstLine ? 0 : 0)
+                // TeX-like baselineskip; only a line with tall math moves further down.
+                y += max(1.25 * fs, previousDescent + inkAscent(of: line) + 0.05 * fs)
             }
             if isFirstLine, let label {
                 labels.append(Label(line: labelLine(label), x: max(0, indent - 0.45 * fs - labelWidth(label)), baseline: y))
@@ -223,6 +222,20 @@ final class NoteLayout {
             start += count
             isFirstLine = false
         }
+    }
+
+    /// How far the line really reaches above its baseline: its tallest formula, or a capital or
+    /// ascender (0.75 em). Not the ascent a font declares: Latin Modern's is 1.13 em, and going by
+    /// it spaced every line of plain text as if it held tall math.
+    private func inkAscent(of line: CTLine) -> CGFloat {
+        var result = 0.75 * fontSize
+        for run in CTLineGetGlyphRuns(line) as! [CTRun]
+        where (CTRunGetAttributes(run) as NSDictionary)[mathIndexKey] != nil {
+            var ascent: CGFloat = 0
+            _ = CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), &ascent, nil, nil)
+            result = max(result, ascent)
+        }
+        return result
     }
 
     private func labelLine(_ label: String) -> CTLine {
