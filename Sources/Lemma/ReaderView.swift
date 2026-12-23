@@ -376,17 +376,7 @@ final class ReaderView: PDFView {
             super.mouseDown(with: event)
             return
         }
-        // A commented passage: dragging still selects text; a plain click opens the note.
-        if let a = commentedPassage(at: pp, on: page) {
-            super.mouseDown(with: event)
-            let selected = (currentSelection?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if selected.isEmpty {
-                clearSelection()
-                select(a)
-                noteDelegate?.reader(self, toggle: a)
-            }
-            return
-        }
+        // The paper, a commented passage included: only a note's icon opens it.
         select(nil)
         super.mouseDown(with: event)
         clickedPaper(keeping: finishing)
