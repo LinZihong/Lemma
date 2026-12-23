@@ -113,6 +113,10 @@ final class NoteLayout {
 
     let fontSize: CGFloat
     private(set) var size: CGSize = .zero
+    /// Empty space at the top of `size`: how far the ascent the font declares rises above what the
+    /// first line really reaches (0.38 em in Latin Modern, 0.07 in Palatino). A card leaves it out,
+    /// so that its margins look even in every font.
+    private(set) var topSlack: CGFloat = 0
     private(set) var errors: [String] = []
     private var lines: [Placed] = []
     private var displays: [DisplayMath] = []
@@ -168,7 +172,7 @@ final class NoteLayout {
             case .paragraph(let inlines, let indent, let label):
                 let attr = attributed(inlines, definitions: definitions)
                 let left = CGFloat(indent) * indentStep
-                if first == false { previousDescent += 0.35 * fs }
+                if !first { y += 0.35 * fs }
                 placeParagraph(attr, indent: left, label: label, maxWidth: maxWidth, y: &y,
                                previousDescent: &previousDescent, first: first, contentWidth: &contentWidth)
             }
@@ -179,6 +183,8 @@ final class NoteLayout {
         for idx in pendingCenter {
             displays[idx].x = max(0, (contentWidth - displays[idx].width) / 2)
         }
+        // The space below display math is for what follows it: none at the end.
+        if let last = displays.last, last.baseline == y { previousDescent -= 0.2 * fs }
         size = CGSize(width: ceil(contentWidth), height: ceil(y + previousDescent))
         if blocks.isEmpty { size = .zero }
     }
@@ -195,6 +201,7 @@ final class NoteLayout {
         if length == 0, let label {
             // An empty item still shows its label.
             let font = Fonts.text(size: fs)
+            if first { topSlack = max(0, font.ascender - 0.75 * fs) }
             y += first ? font.ascender : previousDescent + 1.25 * fs - (previousDescent > 0 ? previousDescent : 0)
             labels.append(Label(line: labelLine(label), x: max(0, indent - 0.5 * fs - labelWidth(label)), baseline: y))
             previousDescent = -font.descender
@@ -209,10 +216,10 @@ final class NoteLayout {
             let width = total - CGFloat(CTLineGetTrailingWhitespaceWidth(line))
             if first && isFirstLine && y == 0 {
                 y = ascent
+                topSlack = max(0, ascent - inkAscent(of: line))
             } else {
-                // TeX-like baselineskip with lineskip fallback for tall math.
-                y += max(1.25 * fs, previousDescent + ascent + 0.12 * fs)
-                    - (isFirstLine ? 0 : 0)
+                // TeX-like baselineskip; only a line with tall math moves further down.
+                y += max(1.25 * fs, previousDescent + inkAscent(of: line) + 0.05 * fs)
             }
             if isFirstLine, let label {
                 labels.append(Label(line: labelLine(label), x: max(0, indent - 0.45 * fs - labelWidth(label)), baseline: y))
@@ -223,6 +230,20 @@ final class NoteLayout {
             start += count
             isFirstLine = false
         }
+    }
+
+    /// How far the line really reaches above its baseline: its tallest formula, or a capital or
+    /// ascender (0.75 em). Not the ascent a font declares: Latin Modern's is 1.13 em, and going by
+    /// it spaced every line of plain text as if it held tall math.
+    private func inkAscent(of line: CTLine) -> CGFloat {
+        var result = 0.75 * fontSize
+        for run in CTLineGetGlyphRuns(line) as! [CTRun]
+        where (CTRunGetAttributes(run) as NSDictionary)[mathIndexKey] != nil {
+            var ascent: CGFloat = 0
+            _ = CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), &ascent, nil, nil)
+            result = max(result, ascent)
+        }
+        return result
     }
 
     private func labelLine(_ label: String) -> CTLine {
