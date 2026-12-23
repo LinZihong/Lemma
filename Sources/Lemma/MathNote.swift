@@ -121,7 +121,7 @@ struct CardTail: Equatable {
 
 enum CardStyle {
     static let padX: CGFloat = 8
-    static let padY: CGFloat = 6.5
+    static let padY: CGFloat = 7
     static let radius: CGFloat = 5
 
     static func authorLine(_ author: String?, fontSize: CGFloat) -> CTLine? {
@@ -133,7 +133,7 @@ enum CardStyle {
 
     static func size(for layout: NoteLayout, author: String?, fontSize: CGFloat) -> CGSize {
         let content = layout.isEmpty || layout.size == .zero ? CGSize(width: fontSize * 6, height: fontSize * 1.2) : layout.size
-        var w = content.width, h = content.height
+        var w = content.width, h = content.height - layout.topSlack
         if let line = authorLine(author, fontSize: fontSize) {
             w = max(w, CTLineGetTypographicBounds(line, nil, nil, nil))
             h += fontSize * 1.15
@@ -181,7 +181,7 @@ enum CardStyle {
         ctx.strokePath()
         var top = rect.maxY - padY
         if let line = authorLine(author, fontSize: fontSize) {
-            GlyphPainter.draw(line, at: CGPoint(x: rect.minX + padX, y: top - fontSize * 0.78), in: ctx, fallback: Palette.faint)
+            GlyphPainter.draw(line, at: CGPoint(x: rect.minX + padX, y: top - fontSize * 0.6), in: ctx, fallback: Palette.faint)
             top -= fontSize * 1.15
         }
         if layout.isEmpty {
@@ -191,7 +191,7 @@ enum CardStyle {
             GlyphPainter.draw(CTLineCreateWithAttributedString(attr), at: CGPoint(x: rect.minX + padX, y: top - fontSize * 0.9),
                               in: ctx, fallback: Palette.faint)
         } else {
-            layout.draw(in: ctx, topLeft: CGPoint(x: rect.minX + padX, y: top), ink: Palette.ink)
+            layout.draw(in: ctx, topLeft: CGPoint(x: rect.minX + padX, y: top + layout.topSlack), ink: Palette.ink)
         }
         ctx.restoreGState()
     }

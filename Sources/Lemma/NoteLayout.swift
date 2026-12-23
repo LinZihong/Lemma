@@ -113,6 +113,10 @@ final class NoteLayout {
 
     let fontSize: CGFloat
     private(set) var size: CGSize = .zero
+    /// Empty space at the top of `size`: how far the ascent the font declares rises above what the
+    /// first line really reaches (0.38 em in Latin Modern, 0.07 in Palatino). A card leaves it out,
+    /// so that its margins look even in every font.
+    private(set) var topSlack: CGFloat = 0
     private(set) var errors: [String] = []
     private var lines: [Placed] = []
     private var displays: [DisplayMath] = []
@@ -179,6 +183,8 @@ final class NoteLayout {
         for idx in pendingCenter {
             displays[idx].x = max(0, (contentWidth - displays[idx].width) / 2)
         }
+        // The space below display math is for what follows it: none at the end.
+        if let last = displays.last, last.baseline == y { previousDescent -= 0.2 * fs }
         size = CGSize(width: ceil(contentWidth), height: ceil(y + previousDescent))
         if blocks.isEmpty { size = .zero }
     }
@@ -195,6 +201,7 @@ final class NoteLayout {
         if length == 0, let label {
             // An empty item still shows its label.
             let font = Fonts.text(size: fs)
+            if first { topSlack = max(0, font.ascender - 0.75 * fs) }
             y += first ? font.ascender : previousDescent + 1.25 * fs - (previousDescent > 0 ? previousDescent : 0)
             labels.append(Label(line: labelLine(label), x: max(0, indent - 0.5 * fs - labelWidth(label)), baseline: y))
             previousDescent = -font.descender
@@ -209,6 +216,7 @@ final class NoteLayout {
             let width = total - CGFloat(CTLineGetTrailingWhitespaceWidth(line))
             if first && isFirstLine && y == 0 {
                 y = ascent
+                topSlack = max(0, ascent - inkAscent(of: line))
             } else {
                 // TeX-like baselineskip; only a line with tall math moves further down.
                 y += max(1.25 * fs, previousDescent + inkAscent(of: line) + 0.05 * fs)
