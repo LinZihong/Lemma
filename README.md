@@ -82,7 +82,7 @@ Plenty of books and scans come without links. Hold **⌘** over "Theorem 4.3", "
 | Add a note anywhere | **⌃⌘N** with nothing selected, then click on the page |
 | Highlight without a note | **⌃⌘H** (or the pen button); the colour menu sits beside it |
 | Finish or cancel writing | **⌘↩** or **Esc** to finish; **⌘.** discards the edit |
-| Open or close a note | Click its icon or its passage; **⌥⇧⌘→ / ←** opens or closes them all |
+| Open or close a note | Click its icon; **⌥⇧⌘→ / ←** opens or closes them all |
 | Edit, move, delete | Double-click the card to edit, drag to move, **⌫** to delete; **⌘Z** undoes |
 | Change a note's colour | Right-click it and pick a colour, or use the swatches in the editor |
 | Jump between notes | **⌃⌘↓ / ↑** |

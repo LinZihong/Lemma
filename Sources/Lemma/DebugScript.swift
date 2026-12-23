@@ -473,6 +473,7 @@ enum SelfTest {
             print("click passage -> open \(wc.isOpen(hl)); text selected: \"\(wc.reader.currentSelection?.string ?? "")\"")
             click(wc, CGPoint(x: line.midX, y: line.midY), on: page)
             print("click passage again -> open \(wc.isOpen(hl))")
+            wc.setOpen(hl, true)   // only its icon opens it; the steps below want it open
             if let st = comments().first(where: { $0.type == "Text" }), let sp = st.page {
                 let before = sp.annotations.count
                 let icon = Comments.stickyIcon(st)
