@@ -120,9 +120,12 @@ struct CardTail: Equatable {
 }
 
 enum CardStyle {
-    static let padX: CGFloat = 8
-    static let padY: CGFloat = 7
-    static let radius: CGFloat = 5
+    static let padX: CGFloat = 7
+    static let padY: CGFloat = 6
+    static let radius: CGFloat = 4
+    /// Taken off the bottom, in em: the eye measures from the last baseline, not from the
+    /// descenders below it, so equal margins look wider at the bottom.
+    static let bottomTrim: CGFloat = 0.12
 
     static func authorLine(_ author: String?, fontSize: CGFloat) -> CTLine? {
         guard let author, !author.isEmpty else { return nil }
@@ -138,7 +141,7 @@ enum CardStyle {
             w = max(w, CTLineGetTypographicBounds(line, nil, nil, nil))
             h += fontSize * 1.15
         }
-        return CGSize(width: ceil(w + 2 * padX), height: ceil(h + 2 * padY))
+        return CGSize(width: ceil(w + 2 * padX), height: ceil(h + 2 * padY - bottomTrim * fontSize))
     }
 
     /// The card's outline: a rounded rectangle, with a small soft point reaching toward its
