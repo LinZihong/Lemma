@@ -376,25 +376,22 @@ final class NavigatorViewController: NSViewController, NSOutlineViewDataSource, 
     }
 }
 
-/// A list of the sidebar: its scroller is the system's kind (one that stays, when a mouse is
-/// connected or System Settings says so), and gone when there is nothing to scroll.
+/// The sidebar's lists scroll with an overlay scroller, shown while scrolling, also when a mouse is
+/// connected and the system's take up room and stay: that one showed beside lists too short to
+/// scroll, and coming and going it would change the width the notes are typeset at.
 final class SidebarScrollView: NSScrollView {
-    /// Keeps the room of a scroller that stays free while it is hidden, so that the content does not
-    /// change width when the list grows past the view (a note unfolding).
-    var keepsScrollerRoom = false { didSet { tile() } }
-
     override init(frame: NSRect) {
         super.init(frame: frame)
         hasVerticalScroller = true
         autohidesScrollers = true
+        scrollerStyle = .overlay
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    override func tile() {
-        super.tile()
-        guard keepsScrollerRoom, scrollerStyle == .legacy, let scroller = verticalScroller else { return }
-        let width = bounds.width - NSScroller.scrollerWidth(for: scroller.controlSize, scrollerStyle: .legacy)
-        if contentView.frame.width > width, width > 0 { contentView.setFrameSize(NSSize(width: width, height: contentView.frame.height)) }
+    /// AppKit sets the system's style again whenever that changes (a mouse plugged in).
+    override var scrollerStyle: NSScroller.Style {
+        get { super.scrollerStyle }
+        set { super.scrollerStyle = .overlay }
     }
 }
 
@@ -628,7 +625,6 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         table.menu = rowMenu
         scroll.documentView = table
         scroll.drawsBackground = false
-        scroll.keepsScrollerRoom = true
 
         emptyLabel.alignment = .center
         emptyLabel.textColor = .secondaryLabelColor
@@ -655,11 +651,10 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         ])
         view = root
         NotificationCenter.default.addObserver(self, selector: #selector(reloadSoon), name: .lemmaNotesChanged, object: nil)
-        // The width left for the notes: the list's own, and what the scroller takes of it.
-        scroll.contentView.postsFrameChangedNotifications = true
-        NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: scroll.contentView, queue: .main) { [weak self] _ in
+        scroll.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: scroll, queue: .main) { [weak self] _ in
             guard let self else { return }
-            let w = self.scroll.contentView.frame.width.rounded()
+            let w = self.scroll.frame.width.rounded()
             if abs(w - self.lastWidth) > 4 { self.lastWidth = w; self.reloadSoon() }
         }
     }

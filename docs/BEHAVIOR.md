@@ -133,7 +133,7 @@ must leave those numbers unchanged.
 | O3 | Search starts as a button and becomes a field. Results take over the sidebar and give it back afterwards. Matches are tinted in a cool colour, never like your own highlights. Esc ends a search; clearing the field while typing does not. | `selftest` | `DocumentWindowController` (Search) |
 | O4 | The Contents sidebar highlights the section you are reading. The Pages sidebar rings the current page. The Notes sidebar lists every note, typeset, in reading order, and its filter matches the passage and the author. | `selftest` | `Sidebar` |
 | O5 | In the Notes sidebar, the selected note shows in full and folds back when another is chosen. The row you clicked stays where it is while others fold, except where the list cannot scroll further. After a click there, **↑** and **↓** go from note to note, each shown in the paper; **Return**, **⌫**, **Space** and **Esc** act on the note as on the page. | `by hand` | `Sidebar` |
-| O6 | Near the sidebar's divider the resize cursor comes on and stays, over a strip about 10 pt wide, and a drag from anywhere in it moves the divider. The sidebar's lists follow the system's setting for scroll bars, but a list too short to scroll shows none. A note unfolding in the list never changes the width of the text. | `by hand` | `LemmaSplitViewController`, `ReaderView`, `SidebarScrollView` |
+| O6 | Near the sidebar's divider the resize cursor comes on and stays, over a strip about 10 pt wide, and a drag from anywhere in it moves the divider. The sidebar's lists show a scroller only while they scroll, also with a mouse connected. | `by hand` | `LemmaSplitViewController`, `ReaderView`, `SidebarScrollView` |
 
 ---
 
