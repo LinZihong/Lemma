@@ -994,14 +994,15 @@ final class AppearanceView: NSView {
 
 
 /// Selected Notes rows get a soft accent wash instead of the saturated fill,
-/// so dark typeset math stays legible and labels keep their normal colours.
+/// so dark typeset math stays legible and labels keep their normal colours. One shade, with or
+/// without the focus: a click gives the list the focus for a moment only, and two shades would flash.
 final class NotesRowView: NSTableRowView {
     override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
 
     override func drawSelection(in dirtyRect: NSRect) {
         let r = bounds.insetBy(dx: 6, dy: 1)
         let path = NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8)
-        NSColor.controlAccentColor.withAlphaComponent(isEmphasized ? 0.16 : 0.10).setFill()
+        NSColor.controlAccentColor.withAlphaComponent(0.16).setFill()
         path.fill()
     }
 }
