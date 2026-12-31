@@ -285,7 +285,7 @@ enum SelfTest {
             guard let wc = wc(), let h = bare, let page = h.page else { return }
             let want = wc.reader.convert(wc.reader.convert(Comments.passageIcon(h), from: page), to: nil)
             let icons = nativeIcons(wc.reader).map { $0.convert($0.bounds, to: nil) }
-            print("note added to bare highlight: contents set \(!(h.contents ?? "").isEmpty), icon at its place \(icons.contains { $0.insetBy(dx: -4, dy: -4).intersects(want) }) (icons \(icons.count))")
+            print("note added to bare highlight: contents set \(!(h.contents ?? "").isEmpty), icon at its place \(icons.contains { $0.insetBy(dx: -4, dy: -4).intersects(want) }) (icons \(icons.count)), card open \(wc.isOpen(h))")
             snap("05b-note-on-highlight")
         }))
         steps.append((0.2, {

@@ -723,7 +723,6 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                 a.contents = new
                 a.modificationDate = Date()
                 refreshNative(a)
-                setOpen(a, true)
                 registerUndo(action: "Add Note") { $0.remove([(a, page)], action: "Add Note") }
             }
         } else if !unchanged {
@@ -737,6 +736,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             refreshNative(a)
             lemmaDocument?.updateChangeCount(.changeDone)
         }
+        // A finished note shows its card, however the writing began (a new note, a note added to a
+        // highlight, a folded note edited); a discarded round leaves it as it was.
+        if text != nil, !empty, Comments.hasCard(a) { setOpen(a, true) }
         notesChanged()
         if window?.firstResponder === ed.textView || window?.firstResponder == nil { window?.makeFirstResponder(reader) }
     }
