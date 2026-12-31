@@ -37,7 +37,15 @@ final class LaTeXTextView: NSTextView {
     /// ⌘. never reaches `keyDown` in the key window: AppKit offers it as a key equivalent, then turns
     /// it into Cancel, which a text view does not answer (it beeps). So it is taken here.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if window?.firstResponder === self, LaTeXTextView.isCommandPeriod(event) { onRevert?(); return true }
+        guard window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
+        if LaTeXTextView.isCommandPeriod(event) { onRevert?(); return true }
+        // ⌘↑ and ⌘↓ (with ⇧, selecting) go to the start and end of the text; the menu would take them
+        // for First Page and Last Page.
+        if event.type == .keyDown, event.keyCode == 125 || event.keyCode == 126,
+           event.modifierFlags.intersection([.command, .option, .control]) == .command {
+            interpretKeyEvents([event])
+            return true
+        }
         return super.performKeyEquivalent(with: event)
     }
 
