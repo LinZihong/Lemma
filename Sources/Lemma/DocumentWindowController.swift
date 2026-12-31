@@ -505,13 +505,17 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         let roomLeft = icon.minX - gap - (box.minX + edge)
         let passage = a.type != "Text"
         let full = min(width, box.width - 2 * edge)
+        // Where a card above or below the icon starts: most of it to the icon's left, but a card too
+        // narrow for that is centred on the icon, or it would sit beside it, out of its point's reach.
+        func start(_ w: CGFloat) -> CGFloat {
+            max(box.minX + edge, min(icon.midX + min(24, w / 2) - w, box.maxX - edge - w))
+        }
         // Where it may go, best first.
         func above() -> (CGPoint, CGFloat)? {
             // Just above the icon, its point reaching down to it, extending left from it.
             let sz = size(full)
             guard icon.maxY + gap + sz.height <= box.maxY - edge else { return nil }
-            let x = max(box.minX + edge, min(icon.midX + 24 - sz.width, box.maxX - edge - sz.width))
-            return (CGPoint(x: x, y: icon.maxY + gap + sz.height), full)
+            return (CGPoint(x: start(sz.width), y: icon.maxY + gap + sz.height), full)
         }
         func right() -> (CGPoint, CGFloat)? {
             // Beside the icon, to its right, tops level.
@@ -520,13 +524,12 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         func left() -> (CGPoint, CGFloat)? {
             guard !passage, roomLeft >= comfortable else { return nil }
             let w = min(width, roomLeft)
-            return (CGPoint(x: icon.minX - gap - w, y: icon.maxY + 6), w)
+            return (CGPoint(x: icon.minX - gap - size(w).width, y: icon.maxY + 6), w)
         }
         func below() -> (CGPoint, CGFloat) {
             // Below the whole passage (no room above, at the top of the page).
             let sz = size(full)
-            let x = max(box.minX + edge, min(icon.midX + 24 - sz.width, box.maxX - edge - sz.width))
-            return (CGPoint(x: x, y: (passage ? min(a.bounds.minY, icon.minY) : icon.minY) - gap), full)
+            return (CGPoint(x: start(sz.width), y: (passage ? min(a.bounds.minY, icon.minY) : icon.minY) - gap), full)
         }
         // A note on a passage covers what you have just read, never the rest of the sentence.
         let candidates = (passage ? [above(), right()] : [right(), left(), above()]).compactMap { $0 } + [below()]

@@ -98,8 +98,9 @@ struct CardTail: Equatable {
     static func toward(_ anchors: [CGRect], from card: CGRect) -> CardTail? {
         let inset = CardStyle.radius + halfWidth + 1.5
         for a in anchors {
-            // Overlap along the edge, kept clear of the corners.
-            let xs = (max(a.minX, card.minX + inset), min(a.maxX, card.maxX - inset))
+            // Overlap along the edge, kept clear of the corners (a one-letter card has only its middle).
+            let side = min(inset, card.width / 2)
+            let xs = (max(a.minX, card.minX + side), min(a.maxX, card.maxX - side))
             let ys = (max(a.minY, card.minY + inset), min(a.maxY, card.maxY - inset))
             let tipLen: (CGFloat) -> CGFloat = { gap in min(gap - 1.5, 6.5) }
             if ys.0 <= ys.1 {
