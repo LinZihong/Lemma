@@ -18,13 +18,13 @@ final class NavigatorViewController: NSViewController, NSOutlineViewDataSource, 
                                         ("text.bubble", "Notes")])
     private let container = NSView()
     private let outlineView = NSOutlineView()
-    private let outlineScroll = NSScrollView()
+    private let outlineScroll = SidebarScrollView()
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
     private(set) var mode: SidebarMode = .outline
 
     // Search results temporarily replace the content.
     private let resultsTable = NSTableView()
-    private let resultsScroll = NSScrollView()
+    private let resultsScroll = SidebarScrollView()
     private let resultsHeader = NSTextField(labelWithString: "")
     private var results: [PDFSelection] = []
     private var resultsQuery = ""
@@ -53,7 +53,6 @@ final class NavigatorViewController: NSViewController, NSOutlineViewDataSource, 
         outlineView.rowSizeStyle = .default
         outlineScroll.documentView = outlineView
         outlineScroll.drawsBackground = false
-        outlineScroll.hasVerticalScroller = true
 
         emptyLabel.alignment = .center
         emptyLabel.textColor = .secondaryLabelColor
@@ -71,7 +70,6 @@ final class NavigatorViewController: NSViewController, NSOutlineViewDataSource, 
         resultsTable.action = #selector(resultClicked)
         resultsScroll.documentView = resultsTable
         resultsScroll.drawsBackground = false
-        resultsScroll.hasVerticalScroller = true
         resultsHeader.font = .systemFont(ofSize: 13, weight: .semibold)
         resultsHeader.lineBreakMode = .byTruncatingTail
 
@@ -378,6 +376,25 @@ final class NavigatorViewController: NSViewController, NSOutlineViewDataSource, 
     }
 }
 
+/// The sidebar's lists scroll with an overlay scroller, shown while scrolling, also when a mouse is
+/// connected and the system's take up room and stay: that one showed beside lists too short to
+/// scroll, and coming and going it would change the width the notes are typeset at.
+final class SidebarScrollView: NSScrollView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        hasVerticalScroller = true
+        autohidesScrollers = true
+        scrollerStyle = .overlay
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// AppKit sets the system's style again whenever that changes (a mouse plugged in).
+    override var scrollerStyle: NSScroller.Style {
+        get { super.scrollerStyle }
+        set { super.scrollerStyle = .overlay }
+    }
+}
+
 /// A compact row of icon tabs, the way macOS navigators switch views: the
 /// selected icon is tinted with the accent and sits on a soft capsule.
 final class IconTabs: NSView {
@@ -441,7 +458,7 @@ final class IconTabs: NSView {
 final class PagesListController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     weak var pdfView: ReaderView?
     private let table = NSTableView()
-    private let scroll = NSScrollView()
+    private let scroll = SidebarScrollView()
     private var cache: [Int: NSImage] = [:]
     private var thumbWidth: CGFloat = 132
 
@@ -459,8 +476,6 @@ final class PagesListController: NSViewController, NSTableViewDataSource, NSTabl
         table.action = #selector(clicked)
         scroll.documentView = table
         scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
         view = scroll
     }
 
@@ -563,7 +578,7 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
     private let filter = NSSearchField()
     private let moreButton = NSButton()
     private let table = NotesTable()
-    private let scroll = NSScrollView()
+    private let scroll = SidebarScrollView()
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
     private var all: [(PDFAnnotation, PDFPage)] = []
     private var items: [(PDFAnnotation, PDFPage)] = []
@@ -610,7 +625,6 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         table.menu = rowMenu
         scroll.documentView = table
         scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
 
         emptyLabel.alignment = .center
         emptyLabel.textColor = .secondaryLabelColor
