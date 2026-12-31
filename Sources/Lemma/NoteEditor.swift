@@ -23,7 +23,7 @@ final class LaTeXTextView: NSTextView {
             onCommit?(); return
         }
         if event.keyCode == 53 { onCommit?(); return }
-        if event.charactersIgnoringModifiers == ".", event.modifierFlags.contains(.command) { onRevert?(); return }
+        if LaTeXTextView.isCommandPeriod(event) { onRevert?(); return }
         if event.characters == "$", selectedRange().length > 0 {
             let r = selectedRange()
             let s = (string as NSString).substring(with: r)
@@ -32,6 +32,20 @@ final class LaTeXTextView: NSTextView {
         }
         super.keyDown(with: event)
         if let c = event.characters, c.count == 1, c.first!.isLetter, !completing { offerCompletion() }
+    }
+
+    /// ⌘. never reaches `keyDown` in the key window: AppKit offers it as a key equivalent, then turns
+    /// it into Cancel, which a text view does not answer (it beeps). So it is taken here.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self, LaTeXTextView.isCommandPeriod(event) { onRevert?(); return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    /// Under a Chinese input method the key without ⌘ is "。", and only `characters` says ".".
+    private static func isCommandPeriod(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.modifierFlags.contains(.command) else { return false }
+        let period: Set<String> = [".", "。"]
+        return period.contains(event.characters ?? "") || period.contains(event.charactersIgnoringModifiers ?? "")
     }
 
     // MARK: Text replacement
