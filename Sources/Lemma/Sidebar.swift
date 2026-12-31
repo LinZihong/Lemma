@@ -748,7 +748,7 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
     private var unfoldStart: [ObjectIdentifier: CGFloat] = [:]
     private var unfoldBegan: CFTimeInterval = 0
     private var unfoldLink: CADisplayLink?
-    private static let unfoldDuration: CFTimeInterval = 0.18
+    private static let unfoldDuration: CFTimeInterval = 0.12
 
     private func openness(_ id: ObjectIdentifier) -> CGFloat { unfolded[id] ?? (expanded == id ? 1 : 0) }
 
