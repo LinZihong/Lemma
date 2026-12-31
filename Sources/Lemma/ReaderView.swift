@@ -108,13 +108,19 @@ final class ReaderView: PDFView {
         centreAtFit()
     }
 
-    /// The reader's own move wins over the place held: a scroll lets go of it, and after a key or a click
-    /// (Page Down, a link, a note in the list) the place gone to is held. Seen before anything handles
+    /// The reader's own move wins over the place held. A scroll or a click on the page or in the sidebar
+    /// lets go of it: a link or a contents entry goes to its place only when the button is let go, by
+    /// then the place must be free. (A click in the toolbar does not: it may be the sidebar's button
+    /// again.) After a key, such as Page Down, the place gone to is held. Seen before anything handles
     /// it, because PDFKit's scroll view takes the wheel without passing it on to this view.
     private func watchInput() {
         guard inputDuringHold == nil else { return }
         inputDuringHold = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown, .leftMouseDown]) { [weak self] event in
-            guard let self, event.window === self.window else { return event }
+            guard let self, let window = self.window, event.window === window else { return event }
+            if event.type == .leftMouseDown {
+                if window.contentLayoutRect.contains(event.locationInWindow) { self.heldPlace = nil }
+                return event
+            }
             if event.type == .scrollWheel {
                 if self.bounds.contains(self.convert(event.locationInWindow, from: nil)) { self.heldPlace = nil }
                 return event
