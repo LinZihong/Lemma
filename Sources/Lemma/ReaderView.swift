@@ -66,6 +66,38 @@ final class ReaderView: PDFView {
         return r
     }
 
+    // MARK: Centred at fit
+
+    private var centring: [NSObjectProtocol] = []
+
+    /// Zoom to Fit leaves out the room of a scroller that stays (a mouse is connected), so the pages
+    /// are that much wider than what shows. Going to a place, as after closing the sidebar, scrolled
+    /// the left margin away. At fit the pages stay in the middle. Call when the document is set.
+    func keepCentredAtFit() {
+        centring.forEach(NotificationCenter.default.removeObserver)
+        centring = []
+        guard let clip = documentView?.enclosingScrollView?.contentView else { return }
+        clip.postsBoundsChangedNotifications = true
+        clip.postsFrameChangedNotifications = true
+        // Within the scroll itself, so no frame shows the page to one side.
+        centring = [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: clip, queue: nil) { [weak self] _ in self?.centreAtFit() }
+        }
+        centreAtFit()
+    }
+
+    private func centreAtFit() {
+        guard autoScales, let scroll = documentView?.enclosingScrollView, scroll.scrollerStyle == .legacy,
+              let scroller = scroll.verticalScroller, !scroller.isHidden else { return }
+        let clip = scroll.contentView, pages = clip.documentRect
+        let hidden = pages.width - clip.bounds.width
+        guard hidden > 0, hidden <= (scroller.frame.width + 2) / max(scroll.magnification, 0.01) else { return }
+        let x = pages.midX - clip.bounds.width / 2
+        guard abs(x - clip.bounds.minX) > 0.25 else { return }
+        clip.scroll(to: NSPoint(x: x, y: clip.bounds.minY))
+        scroll.reflectScrolledClipView(clip)
+    }
+
     override func annotationsChanged(on page: PDFPage) {
         super.annotationsChanged(on: page)
         cards.sync()

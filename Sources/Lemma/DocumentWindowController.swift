@@ -153,6 +153,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         reader.highlightedSelections = nil
         Comments.fitStickies(in: pdf)
         reader.document = pdf
+        reader.keepCentredAtFit()
         trail.attach(reader)
         trail.onChange = { [weak self] in self?.updateHistoryButtons() }
         trail.reset()
