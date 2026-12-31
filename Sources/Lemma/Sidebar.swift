@@ -645,6 +645,11 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         }
     }
 
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        if unfoldLink != nil { finishUnfolding() }
+    }
+
     func attach(_ view: ReaderView) {
         pdfView = view
         layoutCache = [:]
@@ -729,21 +734,74 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         let row = table.selectedRow
         let new = row >= 0 && row < items.count ? ObjectIdentifier(items[row].0) : nil
         guard new != expanded else { return }
-        let rows = IndexSet(items.indices.filter { [expanded, new].contains(ObjectIdentifier(items[$0].0)) })
+        let changed = [expanded, new].compactMap { $0 }
         expanded = new
         // A long note folding above would carry the clicked row away.
         if new != nil, table.isTakingClick { table.hold(row, whole: false) }
-        // Only the note's image changes, in the cell that is there (a row with no cell yet is typeset
-        // when it appears). Not reloadData(forRowIndexes:): on macOS 26 it replaces the cell but leaves
-        // the row's constraints on the old one, so the row keeps its height, and the next change of
-        // width (dragging the sidebar's divider) can crash on the freed cell. Not reloadData() either:
-        // after it, AppKit does not report the next deselection.
+        unfold(changed)
+    }
+
+    // MARK: Showing a selected note in full
+
+    /// How far each note on the move has unfolded, 0 to 1; the others are at rest.
+    private var unfolded: [ObjectIdentifier: CGFloat] = [:]
+    private var unfoldStart: [ObjectIdentifier: CGFloat] = [:]
+    private var unfoldBegan: CFTimeInterval = 0
+    private var unfoldLink: CADisplayLink?
+    private static let unfoldDuration: CFTimeInterval = 0.18
+
+    private func openness(_ id: ObjectIdentifier) -> CGFloat { unfolded[id] ?? (expanded == id ? 1 : 0) }
+
+    /// Unfolds the selected note and folds the one before, drawing each step itself: the rows' heights,
+    /// the highlight and the place of the clicked row (`NotesTable.hold`) then change in the same frame.
+    ///
+    /// The cells stay and only their height changes. Not reloadData(forRowIndexes:): on macOS 26 it
+    /// replaces the cell but leaves the row's constraints on the old one, so the row keeps its height,
+    /// and the next change of width (dragging the sidebar's divider) can crash on the freed cell. Not
+    /// reloadData() either: after it, AppKit does not report the next deselection.
+    private func unfold(_ changed: [ObjectIdentifier]) {
+        for id in changed where unfolded[id] == nil { unfolded[id] = expanded == id ? 0 : 1 }
+        unfoldStart = unfolded
+        unfoldBegan = CACurrentMediaTime()
+        guard table.window?.isVisible == true, !Glide.reduceMotion else { finishUnfolding(); return }
+        table.isUnfolding = true
+        guard unfoldLink == nil else { return }
+        let link = table.displayLink(target: self, selector: #selector(unfoldStep))
+        link.add(to: .main, forMode: .common)
+        unfoldLink = link
+    }
+
+    @objc private func unfoldStep() {
+        let t = min(1, (CACurrentMediaTime() - unfoldBegan) / NotesListController.unfoldDuration)
+        guard t < 1 else { finishUnfolding(); return }
+        let eased = 1 - pow(1 - t, 3)
+        for (id, from) in unfoldStart { unfolded[id] = from + ((expanded == id ? 1 : 0) - from) * eased }
+        showUnfolded(Array(unfoldStart.keys))
+    }
+
+    private func finishUnfolding() {
+        unfoldLink?.invalidate()
+        unfoldLink = nil
+        let ids = Array(unfolded.keys)
+        unfolded = [:]
+        unfoldStart = [:]
+        showUnfolded(ids)
+        table.isUnfolding = false
+    }
+
+    private func showUnfolded(_ ids: [ObjectIdentifier]) {
+        let rows = IndexSet(items.indices.filter { ids.contains(ObjectIdentifier(items[$0].0)) })
+        // A row with no cell yet gets its height when it appears.
         for row in rows {
-            guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? NoteCell else { continue }
-            let (a, page) = items[row]
-            cell.body.image = typeset(a, page: page, width: noteWidth)
+            (table.view(atColumn: 0, row: row, makeIfNecessary: false) as? NoteCell)?.body.openness = openness(ObjectIdentifier(items[row].0))
         }
-        table.noteHeightOfRows(withIndexesChanged: rows)
+        // Each step is final: AppKit would glide the rows to it with an animation of its own.
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            context.allowsImplicitAnimation = false
+            table.noteHeightOfRows(withIndexesChanged: rows)
+            if unfoldLink != nil { table.window?.layoutIfNeeded() }
+        }
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -766,13 +824,12 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         top.alignment = .centerY
         top.spacing = 6
         let body = cell.body
-        body.image = typeset(a, page: page, width: noteWidth)
-        body.imageAlignment = .alignTopLeft
-        body.imageScaling = .scaleNone
+        body.layout = typeset(a, page: page, width: noteWidth)
+        body.openness = openness(ObjectIdentifier(a))
         // A formula wider than the list is cut off at its edge. Else it would widen the whole row, and
         // the title would run past the sidebar with it.
         body.setContentCompressionResistancePriority(.init(1), for: .horizontal)
-        body.clipsToBounds = true
+        body.setAccessibilityElement(true)
         body.setAccessibilityLabel(Comments.source(a))
         body.setAccessibilityRole(.staticText)
         cell.setAccessibilityLabel([lead.stringValue, pageTitle(page), Comments.source(a)].filter { !$0.isEmpty }.joined(separator: ", "))
@@ -804,38 +861,15 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         return max(140, cell - 10)
     }
 
-    /// The note typeset at the list's width, in the list's ink; long notes show their
-    /// first lines unless the row is selected.
-    private func typeset(_ a: PDFAnnotation, page: PDFPage, width: CGFloat) -> NSImage {
-        let fs: CGFloat = 12.5
-        let maxW = width - 2   // the image is 2 pt wider than the text
+    /// The note typeset at the list's width.
+    private func typeset(_ a: PDFAnnotation, page: PDFPage, width: CGFloat) -> NoteLayout {
+        let maxW = width - 2   // `NoteBody` is 2 pt wider than the text
         let text = Comments.source(a)
         let key = "\(text)\u{0}\(Settings.preamble(for: page.document))\u{0}\(maxW)\u{0}\(Settings.proseFont.rawValue)"
-        let layout: NoteLayout
-        if let (k, l) = layoutCache[ObjectIdentifier(a)], k == key { layout = l } else {
-            layout = NoteLayout(source: text, preamble: Settings.preamble(for: page.document), fontSize: fs, maxWidth: maxW)
-            layoutCache[ObjectIdentifier(a)] = (key, layout)
-        }
-        let maxHeight = expanded == ObjectIdentifier(a) ? CGFloat.greatestFiniteMagnitude : fs * 1.35 * 6
-        let fullHeight = max(layout.size.height, fs * 1.2) + 4
-        let truncated = fullHeight > maxHeight
-        let size = NSSize(width: max(layout.size.width, 20) + 2, height: min(fullHeight, maxHeight))
-        return NSImage(size: size, flipped: false) { _ in
-            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            let ink = NSColor.labelColor.cgColor
-            if truncated {
-                ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-                layout.draw(in: ctx, topLeft: CGPoint(x: 0, y: size.height - 2), ink: ink)
-                let fade = CGGradient(colorsSpace: nil, colors: [CGColor(gray: 0, alpha: 1), CGColor(gray: 0, alpha: 0)] as CFArray,
-                                      locations: [0, 1])!
-                ctx.setBlendMode(.destinationIn)
-                ctx.drawLinearGradient(fade, start: CGPoint(x: 0, y: fs * 2.2), end: .zero, options: [.drawsAfterEndLocation])
-                ctx.endTransparencyLayer()
-            } else {
-                layout.draw(in: ctx, topLeft: CGPoint(x: 0, y: size.height - 2), ink: ink)
-            }
-            return true
-        }
+        if let (k, l) = layoutCache[ObjectIdentifier(a)], k == key { return l }
+        let layout = NoteLayout(source: text, preamble: Settings.preamble(for: page.document), fontSize: NoteBody.fontSize, maxWidth: maxW)
+        layoutCache[ObjectIdentifier(a)] = (key, layout)
+        return layout
     }
 
     private func pageTitle(_ page: PDFPage) -> String {
@@ -872,6 +906,8 @@ private final class NotesTable: NSTableView {
     /// and another row is then under the pointer for the second.
     var onDoubleClick: ((Int) -> Void)?
     private(set) var isTakingClick = false
+    /// Rows are changing height over several frames; the row held is let go when they are done.
+    var isUnfolding = false { didSet { if oldValue, !isUnfolding { letGo() } } }
     private var firstRow = -1
 
     override func mouseDown(with event: NSEvent) {
@@ -908,13 +944,17 @@ private final class NotesTable: NSTableView {
     /// much as it takes to show all of it.
     func hold(_ row: Int, whole: Bool) {
         guard let clip = enclosingScrollView?.contentView else { return }
-        let first = held == nil
         held = (row, rect(ofRow: row).minY - clip.bounds.minY, whole)
-        guard first else { return }
+        if !isUnfolding { letGo() }
+    }
+
+    /// Lets go of the row held once the heights are final.
+    private func letGo() {
         DispatchQueue.main.async { [weak self] in
-            self?.window?.layoutIfNeeded()
-            self?.keepHeld()
-            self?.held = nil
+            guard let self, !self.isUnfolding, self.held != nil else { return }
+            self.window?.layoutIfNeeded()
+            self.keepHeld()
+            self.held = nil
         }
     }
 
@@ -939,9 +979,58 @@ private final class NotesTable: NSTableView {
     }
 }
 
-/// A row of the Notes list; `body` is the typeset note.
+/// A row of the Notes list.
 private final class NoteCell: NSTableCellView {
-    let body = NSImageView()
+    let body = NoteBody()
+}
+
+/// A typeset note in the list's ink: its first lines, fading out at the bottom when there are more,
+/// or all of it, or anything between.
+private final class NoteBody: NSView {
+    static let fontSize: CGFloat = 12.5
+    private static let foldedHeight = fontSize * 1.35 * 6
+    private static let fadeHeight = fontSize * 2.2
+
+    var layout: NoteLayout? { didSet { changed() } }
+    /// 0 shows the first lines, 1 the whole note.
+    var openness: CGFloat = 0 { didSet { if openness != oldValue { changed() } } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        // Drawn again at each height: scaled, the text would stretch while the row grows.
+        layerContentsRedrawPolicy = .duringViewResize
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func changed() {
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    private var fullHeight: CGFloat { max(layout?.size.height ?? 0, NoteBody.fontSize * 1.2) + 4 }
+
+    override var intrinsicContentSize: NSSize {
+        let folded = min(fullHeight, NoteBody.foldedHeight)
+        return NSSize(width: max(layout?.size.width ?? 0, 20) + 2, height: folded + (fullHeight - folded) * openness)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext, let layout else { return }
+        let at = CGPoint(x: 0, y: bounds.height - 2), ink = NSColor.labelColor.cgColor
+        let hidden = fullHeight - bounds.height
+        guard hidden > 0.5 else { layout.draw(in: ctx, topLeft: at, ink: ink); return }
+        ctx.saveGState()
+        ctx.clip(to: bounds)
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        layout.draw(in: ctx, topLeft: at, ink: ink)
+        let fade = CGGradient(colorsSpace: nil, colors: [CGColor(gray: 0, alpha: 1), CGColor(gray: 0, alpha: 0)] as CFArray,
+                              locations: [0, 1])!
+        ctx.setBlendMode(.destinationIn)
+        ctx.drawLinearGradient(fade, start: CGPoint(x: 0, y: min(NoteBody.fadeHeight, hidden)), end: .zero, options: [.drawsAfterEndLocation])
+        ctx.endTransparencyLayer()
+        ctx.restoreGState()
+    }
 }
 
 /// Editor for the macros that belong to one paper.
@@ -1041,6 +1130,13 @@ final class AppearanceView: NSView {
 /// so dark typeset math stays legible and labels keep their normal colours. One shade, with or
 /// without the focus: a click gives the list the focus for a moment only, and two shades would flash.
 final class NotesRowView: NSTableRowView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        // The highlight is drawn again at each height as the row unfolds, not stretched.
+        layerContentsRedrawPolicy = .duringViewResize
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
     override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
 
     override func drawSelection(in dirtyRect: NSRect) {
