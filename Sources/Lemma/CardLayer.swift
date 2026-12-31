@@ -274,24 +274,48 @@ final class CommentCards {
         walk(reader)
     }
 
-    /// The selected comment's passage gets a connector to its card when the card has been
-    /// moved away from it (no outline: the highlight itself shows the passage).
+    /// Beside its note a card is 7 pt from the icon or the passage; from this far (page points, so the
+    /// same at any zoom) it counts as away from it.
+    private static let away: CGFloat = 20
+
+    /// The ends (page space) of the connector from a note to its card, when the card is away from both
+    /// its icon and its passage: dragged there, or pushed there by other open cards.
+    private func linkEnds(of a: PDFAnnotation, card: CGRect) -> (note: CGPoint, card: CGPoint)? {
+        func nearest(_ r: CGRect, to p: CGPoint) -> CGPoint {
+            CGPoint(x: min(max(p.x, r.minX), r.maxX), y: min(max(p.y, r.minY), r.maxY))
+        }
+        func gap(_ r: CGRect) -> CGFloat {
+            hypot(max(0, r.minX - card.maxX, card.minX - r.maxX), max(0, r.minY - card.maxY, card.minY - r.maxY))
+        }
+        let passage = iconRect(for: a)
+        let icon = passage ?? Comments.stickyIcon(a)
+        guard gap(icon) > CommentCards.away, passage == nil || gap(a.bounds) > CommentCards.away else { return nil }
+        let anchors = [icon] + (passage == nil ? [] : Comments.lineRects(of: a))
+        let from = anchors.min { gap($0) < gap($1) } ?? icon
+        let start = nearest(from, to: CGPoint(x: card.midX, y: card.midY))
+        return (start, nearest(card, to: start))
+    }
+
+    /// The selected note gets a connector to its card while the card is away from it (no outline: the
+    /// highlight itself shows the passage).
     private func syncLink() {
-        guard let reader, let a = selected, let page = a.page, Comments.markupTypes.contains(a.type ?? ""),
-              !reader.notesHidden else {
+        guard let reader, let a = selected, let page = a.page, Comments.hasCard(a), isOpen(a), a !== editing,
+              !reader.notesHidden, let ends = linkEnds(of: a, card: cardRect(for: a, page: page)) else {
             linkView?.removeFromSuperview(); linkView = nil; return
         }
         let host = reader.pageLayer
-        func toHost(_ r: CGRect) -> CGRect { host.convert(reader.convert(r, from: page), from: reader) }
-        let passage = Comments.lineRects(of: a).map(toHost)
-        let card = isOpen(a) && a !== editing ? toHost(cardRect(for: a, page: page)) : nil
-        let frame = passage.reduce(card ?? passage[0]) { $0.union($1) }.insetBy(dx: -6, dy: -6).integral
-        let v = linkView ?? { let v = PassageLinkView(); host.addSubview(v, positioned: .below, relativeTo: nil); linkView = v; return v }()
-        if v.superview !== host { host.addSubview(v, positioned: .below, relativeTo: nil) }
+        func toHost(_ p: CGPoint) -> CGPoint { host.convert(reader.convert(p, from: page), from: reader) }
+        let from = toHost(ends.note), to = toHost(ends.card)
+        let v = linkView ?? PassageLinkView()
+        linkView = v
+        // On top of the page, which PDFKit 27 draws in a view of its own among these, and of the other
+        // cards: those that pushed this one away lie between it and its note, and would hide the line.
+        if host.subviews.last !== v { host.addSubview(v) }
+        let frame = CGRect(x: min(from.x, to.x), y: min(from.y, to.y), width: abs(from.x - to.x), height: abs(from.y - to.y))
+            .insetBy(dx: -6, dy: -6).integral
         v.frame = frame
         let local = Coordinates.hostToLocal(frame: frame, hostFlipped: host.isFlipped)
-        v.passage = passage.map { $0.applying(local) }
-        v.card = card?.applying(local)
+        v.ends = (from.applying(local), to.applying(local))
         v.needsDisplay = true
     }
 }
@@ -484,7 +508,8 @@ final class CommentEditor: NSView, NSTextViewDelegate {
         textView.textContainerInset = NSSize(width: 0, height: 2)
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
-        textView.isAutomaticTextReplacementEnabled = false
+        // The replacements set up in System Settings, in prose only (see LaTeXTextView).
+        textView.isAutomaticTextReplacementEnabled = NSSpellChecker.isAutomaticTextReplacementEnabled
         textView.isAutomaticSpellingCorrectionEnabled = false
         textView.isContinuousSpellCheckingEnabled = false
         textView.isGrammarCheckingEnabled = false
@@ -585,6 +610,7 @@ final class CommentEditor: NSView, NSTextViewDelegate {
     private var committed = false
     func commit() {
         guard !committed else { return }
+        if edited { textView.replaceLastWord() }
         committed = true
         onCommit?(textView.string)
     }
@@ -717,25 +743,18 @@ final class ForeignTextView: NSView {
     }
 }
 
-/// A quiet dashed connector from a selected passage to its card, when the card has been moved away.
+/// A quiet dashed connector from the selected note to its card, when the card is away from it.
 final class PassageLinkView: NSView {
-    var passage: [CGRect] = []
-    var card: CGRect?
+    var ends: (CGPoint, CGPoint)?
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext, let first = passage.first else { return }
-        guard let card else { return }
-        let union = passage.dropFirst().reduce(first) { $0.union($1) }
-        let a = CGPoint(x: min(max(card.midX, union.minX), union.maxX), y: min(max(card.midY, union.minY), union.maxY))
-        let b = CGPoint(x: min(max(a.x, card.minX), card.maxX), y: min(max(a.y, card.minY), card.maxY))
-        if hypot(a.x - b.x, a.y - b.y) > 28 {
-            ctx.setStrokeColor(NSColor.tertiaryLabelColor.cgColor)
-            ctx.setLineWidth(1)
-            ctx.setLineDash(phase: 0, lengths: [3, 3])
-            ctx.move(to: a); ctx.addLine(to: b)
-            ctx.strokePath()
-        }
+        guard let ctx = NSGraphicsContext.current?.cgContext, let (a, b) = ends else { return }
+        ctx.setStrokeColor(NSColor.tertiaryLabelColor.cgColor)
+        ctx.setLineWidth(1)
+        ctx.setLineDash(phase: 0, lengths: [3, 3])
+        ctx.move(to: a); ctx.addLine(to: b)
+        ctx.strokePath()
     }
 }
 

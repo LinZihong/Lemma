@@ -23,7 +23,7 @@ final class LaTeXTextView: NSTextView {
             onCommit?(); return
         }
         if event.keyCode == 53 { onCommit?(); return }
-        if event.charactersIgnoringModifiers == ".", event.modifierFlags.contains(.command) { onRevert?(); return }
+        if LaTeXTextView.isCommandPeriod(event) { onRevert?(); return }
         if event.characters == "$", selectedRange().length > 0 {
             let r = selectedRange()
             let s = (string as NSString).substring(with: r)
@@ -33,6 +33,92 @@ final class LaTeXTextView: NSTextView {
         super.keyDown(with: event)
         if let c = event.characters, c.count == 1, c.first!.isLetter, !completing { offerCompletion() }
     }
+
+    /// ⌘. never reaches `keyDown` in the key window: AppKit offers it as a key equivalent, then turns
+    /// it into Cancel, which a text view does not answer (it beeps). So it is taken here.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
+        if LaTeXTextView.isCommandPeriod(event) { onRevert?(); return true }
+        // ⌘↑ and ⌘↓ (with ⇧, selecting) go to the start and end of the text; the menu would take them
+        // for First Page and Last Page.
+        if event.type == .keyDown, event.keyCode == 125 || event.keyCode == 126,
+           event.modifierFlags.intersection([.command, .option, .control]) == .command {
+            interpretKeyEvents([event])
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    /// Under a Chinese input method the key without ⌘ is "。", and only `characters` says ".".
+    private static func isCommandPeriod(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.modifierFlags.contains(.command) else { return false }
+        let period: Set<String> = [".", "。"]
+        return period.contains(event.characters ?? "") || period.contains(event.charactersIgnoringModifiers ?? "")
+    }
+
+    // MARK: Text replacement
+
+    /// System text replacements ("etale" to "étale") apply to prose only: never to math, where
+    /// "(c)" would become "©", nor to a command's name or a label.
+    override func handleTextCheckingResults(_ results: [NSTextCheckingResult], forRange range: NSRange,
+                                            types checkingTypes: NSTextCheckingTypes,
+                                            options: [NSSpellChecker.OptionKey: Any] = [:],
+                                            orthography: NSOrthography, wordCount: Int) {
+        typedSinceCheck = false
+        let kept = results.filter { $0.resultType != .replacement || LaTeXTextView.isProse($0.range, in: string) }
+        super.handleTextCheckingResults(kept, forRange: range, types: checkingTypes, options: options,
+                                        orthography: orthography, wordCount: wordCount)
+    }
+
+    /// Something was typed that AppKit has not checked yet. Undoing a replacement is not typing, so
+    /// a word put back with ⌘Z stays.
+    private var typedSinceCheck = false
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        typedSinceCheck = true
+        super.insertText(string, replacementRange: replacementRange)
+    }
+
+    /// AppKit replaces a word a moment after it is typed; the last word of a note finished at once
+    /// with ⌘↩ is replaced here.
+    func replaceLastWord() {
+        let caret = selectedRange()
+        guard typedSinceCheck, isAutomaticTextReplacementEnabled, caret.length == 0, caret.location > 0 else { return }
+        let found = NSSpellChecker.shared.check(string, range: NSRange(location: 0, length: (string as NSString).length),
+                                                types: NSTextCheckingResult.CheckingType.replacement.rawValue,
+                                                options: nil, inSpellDocumentWithTag: spellCheckerDocumentTag,
+                                                orthography: nil, wordCount: nil)
+        guard let r = found.first(where: { NSMaxRange($0.range) == caret.location }), let new = r.replacementString,
+              LaTeXTextView.isProse(r.range, in: string) else { return }
+        insertText(new, replacementRange: r.range)
+    }
+
+    private static let delimiters = try! NSRegularExpression(pattern:
+        #"(?<!\\)\$\$?|\\[\[\]()]|\\(?:begin|end)\{(?:equation|align|gather|multline|CD)\*?\}"#)
+    private static let names = try! NSRegularExpression(pattern:
+        #"\\(?:begin|end|label|ref|eqref|cite|url|href)\{[^}]*\}?|\\[A-Za-z@]+\*?"#)
+
+    /// Whether a range of a note's source is plain text: not math, nor a command's name or label.
+    static func isProse(_ range: NSRange, in source: String) -> Bool {
+        let ns = source as NSString
+        let before = NSRange(location: 0, length: range.location)
+        var closing: String?   // what ends the math the range is in
+        for m in delimiters.matches(in: source, range: before) {
+            let d = ns.substring(with: m.range)
+            if let end = closing { if d == end { closing = nil }; continue }
+            switch d {
+            case "$", "$$": closing = d
+            case "\\(": closing = "\\)"
+            case "\\[": closing = "\\]"
+            default: if d.hasPrefix("\\begin") { closing = d.replacingOccurrences(of: "\\begin", with: "\\end") }
+            }
+        }
+        if closing != nil { return false }
+        return !names.matches(in: source, range: NSRange(location: 0, length: ns.length))
+            .contains { NSIntersectionRange($0.range, range).length > 0 }
+    }
+
+    // MARK: Completion
 
     /// The `\command` being typed at the caret, if any.
     private var commandRange: NSRange? {

@@ -111,7 +111,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         reader.cards.onSync = { [weak self] in self?.positionEditor() }
         reader.cards.onPlacementsChanged = { [weak self] in self?.placed = [:] }
 
-        notesList.onSelect = { [weak self] a, page in self?.reveal(a, on: page) }
+        notesList.onSelect = { [weak self] a, page in self?.reveal(a, on: page, takingFocus: false) }
         notesList.onEdit = { [weak self] a in self?.beginEditing(a, isNew: false) }
         notesList.onDelete = { [weak self] a in self?.deleteComment(a) }
         notesList.onEditMacros = { [weak self] anchor in self?.showPaperMacros(from: anchor) }
@@ -505,13 +505,17 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         let roomLeft = icon.minX - gap - (box.minX + edge)
         let passage = a.type != "Text"
         let full = min(width, box.width - 2 * edge)
+        // Where a card above or below the icon starts: most of it to the icon's left, but a card too
+        // narrow for that is centred on the icon, or it would sit beside it, out of its point's reach.
+        func start(_ w: CGFloat) -> CGFloat {
+            max(box.minX + edge, min(icon.midX + min(24, w / 2) - w, box.maxX - edge - w))
+        }
         // Where it may go, best first.
         func above() -> (CGPoint, CGFloat)? {
             // Just above the icon, its point reaching down to it, extending left from it.
             let sz = size(full)
             guard icon.maxY + gap + sz.height <= box.maxY - edge else { return nil }
-            let x = max(box.minX + edge, min(icon.midX + 24 - sz.width, box.maxX - edge - sz.width))
-            return (CGPoint(x: x, y: icon.maxY + gap + sz.height), full)
+            return (CGPoint(x: start(sz.width), y: icon.maxY + gap + sz.height), full)
         }
         func right() -> (CGPoint, CGFloat)? {
             // Beside the icon, to its right, tops level.
@@ -520,13 +524,12 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         func left() -> (CGPoint, CGFloat)? {
             guard !passage, roomLeft >= comfortable else { return nil }
             let w = min(width, roomLeft)
-            return (CGPoint(x: icon.minX - gap - w, y: icon.maxY + 6), w)
+            return (CGPoint(x: icon.minX - gap - size(w).width, y: icon.maxY + 6), w)
         }
         func below() -> (CGPoint, CGFloat) {
             // Below the whole passage (no room above, at the top of the page).
             let sz = size(full)
-            let x = max(box.minX + edge, min(icon.midX + 24 - sz.width, box.maxX - edge - sz.width))
-            return (CGPoint(x: x, y: (passage ? min(a.bounds.minY, icon.minY) : icon.minY) - gap), full)
+            return (CGPoint(x: start(sz.width), y: (passage ? min(a.bounds.minY, icon.minY) : icon.minY) - gap), full)
         }
         // A note on a passage covers what you have just read, never the rest of the sentence.
         let candidates = (passage ? [above(), right()] : [right(), left(), above()]).compactMap { $0 } + [below()]
@@ -550,20 +553,20 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         let best = candidates.enumerated().min { (cost($0.element), $0.offset) < (cost($1.element), $1.offset) }!.element
         var p = best.0
         let w = best.1
-        // Its real height, at this width (typesetting is cached).
-        let h = size(w).height
+        // Its real size, at this width (typesetting is cached): a short note's card is narrower than `w`.
+        let real = size(w), h = real.height
         // Still on an open card: step away from its own note, past them, until it overlaps none.
         let goesUp = p.y - h >= icon.maxY - 0.5
         var moved = true, guardCount = 0
         while moved && guardCount < openCards.count + 1 {
             moved = false; guardCount += 1
-            for r in openCards where r.intersects(CGRect(x: p.x, y: p.y - h, width: w, height: h)) {
+            for r in openCards where r.intersects(CGRect(x: p.x, y: p.y - h, width: real.width, height: h)) {
                 p.y = goesUp ? r.maxY + 6 + h : r.minY - 6; moved = true
             }
         }
         // Keep it on the page.
         p.y = min(box.maxY - 2, max(p.y, box.minY + h + 2))
-        p.x = max(box.minX + 2, min(p.x, box.maxX - size(w).width - 2))
+        p.x = max(box.minX + 2, min(p.x, box.maxX - real.width - 2))
         return (p, w)
     }
 
@@ -723,7 +726,6 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                 a.contents = new
                 a.modificationDate = Date()
                 refreshNative(a)
-                setOpen(a, true)
                 registerUndo(action: "Add Note") { $0.remove([(a, page)], action: "Add Note") }
             }
         } else if !unchanged {
@@ -737,6 +739,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             refreshNative(a)
             lemmaDocument?.updateChangeCount(.changeDone)
         }
+        // A finished note shows its card, however the writing began (a new note, a note added to a
+        // highlight, a folded note edited); a discarded round leaves it as it was.
+        if text != nil, !empty, Comments.hasCard(a) { setOpen(a, true) }
         notesChanged()
         if window?.firstResponder === ed.textView || window?.firstResponder == nil { window?.makeFirstResponder(reader) }
     }
@@ -976,12 +981,13 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         reveal(target.0, on: target.1)
     }
 
-    /// Shows a note: scrolls only as far as needed, selects it and opens its card.
-    private func reveal(_ a: PDFAnnotation, on page: PDFPage) {
+    /// Shows a note: scrolls only as far as needed, selects it and opens its card. Chosen in the Notes
+    /// list, the list keeps the focus, so the arrow keys go on from there.
+    private func reveal(_ a: PDFAnnotation, on page: PDFPage, takingFocus: Bool = true) {
         if Comments.hasCard(a) && !isOpen(a) { setOpen(a, true) }
         reader.select(a)
         scrollToShow(commentFootprint(a, on: page), on: page)
-        window?.makeFirstResponder(reader)
+        if takingFocus { window?.makeFirstResponder(reader) }
     }
 
     /// Scrolls the least distance that shows `rect` (page space) clear of the toolbar.

@@ -66,13 +66,15 @@ How each item can be checked (the *Check* column):
 | # | What you observe | Check | Code |
 |---|---|---|---|
 | W1 | **⌃⌘N** with text selected adds a note to that passage. With nothing selected, a hint asks you to click on the page where the note should go, and Esc cancels. **⌃⌘H** highlights without a note. | `selftest` | `DocumentWindowController` |
-| W2 | While you write, the note shows its LaTeX source in place. **⌘↩** or **Esc** finishes and typesets it. **⌘.** discards this round of edits and puts the note back as it was, in the file too if it was saved meanwhile. | `selftest` | `DocumentWindowController` (Writing notes) |
+| W2 | While you write, the note shows its LaTeX source in place. **⌘↩** or **Esc** finishes and typesets it, and leaves its card open, whether the note is new, added to a highlight or was folded before. **⌘.** discards this round of edits and puts the note back as it was, in the file too if it was saved meanwhile. | `selftest` | `DocumentWindowController` (Writing notes) |
 | W3 | A new note left empty disappears. A change of whitespace only is not a change. | `selftest` | same |
 | W4 | The first keystroke marks the document edited. Quitting or closing while writing keeps the note being written. | `by hand` | `AppDelegate`, `LemmaDocument` |
 | W5 | Adding, editing, deleting, recolouring and moving a note can each be undone and redone. Deleting a note you are still writing leaves no undo step. | `selftest` | `DocumentWindowController` (Undoable changes) |
 | W6 | The colour picked in the toolbar is used by both buttons, by ⌃⌘H and by ⌃⌘N, until Lemma quits. Recolouring one note from its right-click menu changes only that note. Only Settings changes the default colour. | `by hand` | `DocumentWindowController` |
 | W7 | The editor opens without scrolling the page unless it does not fit. An editor above its note grows upward, so it never covers the note. | `by hand` | `DocumentWindowController` |
 | W8 | A note being written for the first time shows its icon beside the editor from the start, a note on a passage as a sticky note does; left empty, it goes with its icon. The editor is tinted in the note's colour, as its card is, follows the swatch picked, and stays light in dark mode. | `LEMMA_SELFTEST_FRESHNOTE` | `CardLayer` |
+| W9 | Text replacements set up in System Settings (say "etale" to "étale") apply while you write a note, the last word before **⌘↩** included, but never inside math, a command's name or a label. Quotes and dashes are left as typed. | `by hand` | `NoteEditor` |
+| W10 | While you write, **⌘↑** and **⌘↓** go to the start and end of the note, not to the first or last page. | `by hand` | `NoteEditor` |
 
 ## 4. Typesetting
 
@@ -130,6 +132,7 @@ must leave those numbers unchanged.
 | O2 | No pointing hand over images: on a scanned page you see an arrow between words, an I-beam on text and a hand on links. | `by hand` | `ReaderView` |
 | O3 | Search starts as a button and becomes a field. Results take over the sidebar and give it back afterwards. Matches are tinted in a cool colour, never like your own highlights. Esc ends a search; clearing the field while typing does not. | `selftest` | `DocumentWindowController` (Search) |
 | O4 | The Contents sidebar highlights the section you are reading. The Pages sidebar rings the current page. The Notes sidebar lists every note, typeset, in reading order, and its filter matches the passage and the author. | `selftest` | `Sidebar` |
+| O5 | In the Notes sidebar, the selected note shows in full and folds back when another is chosen. The row you clicked stays where it is while others fold, except where the list cannot scroll further. After a click there, **↑** and **↓** go from note to note, each shown in the paper; **Return**, **⌫**, **Space** and **Esc** act on the note as on the page. | `by hand` | `Sidebar` |
 
 ---
 
