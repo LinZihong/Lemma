@@ -1470,6 +1470,17 @@ final class LemmaSplitViewController: NSSplitViewController {
     override func toggleSidebar(_ sender: Any?) {
         if let preserve { preserve { super.toggleSidebar(sender) } } else { super.toggleSidebar(sender) }
     }
+
+    /// The strip that takes hold of the divider: AppKit's is 5 pt, easily missed. Most of what is
+    /// added lies over the page's margin, not over the sidebar's rows and scroller.
+    override func splitView(_ splitView: NSSplitView, effectiveRect proposed: NSRect, forDrawnRect drawn: NSRect,
+                            ofDividerAt index: Int) -> NSRect {
+        var r = super.splitView(splitView, effectiveRect: proposed, forDrawnRect: drawn, ofDividerAt: index)
+        guard r.width > 0 else { return r }
+        r.origin.x -= 1
+        r.size.width += 5
+        return r
+    }
 }
 
 // Hooks for the self-test.

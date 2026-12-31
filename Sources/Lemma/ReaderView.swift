@@ -424,10 +424,29 @@ final class ReaderView: PDFView {
     /// and in the margins, though nothing there can be clicked. Images get the cursor of what
     /// else is under the pointer: an I-beam on text, a hand on a link, otherwise an arrow.
     override func setCursorFor(_ area: PDFAreaOfInterest) {
+        guard !pointerIsElsewhere else { return }
         super.setCursorFor(area.subtracting(.imageArea))
     }
 
+    /// Something else is under the pointer though it is within the reader's bounds: the sidebar's
+    /// divider (the strip that can be dragged reaches over the page), the toolbar, the note editor.
+    private var pointerIsElsewhere: Bool {
+        guard let window, let frame = window.contentView?.superview else { return false }
+        return pointerIsElsewhere(at: window.mouseLocationOutsideOfEventStream, in: frame)
+    }
+
+    private func pointerIsElsewhere(at p: NSPoint, in frame: NSView) -> Bool {
+        guard let hit = frame.hitTest(p) else { return false }
+        return !hit.isDescendant(of: self)
+    }
+
     override func mouseMoved(with event: NSEvent) {
+        // The cursor there is not PDFKit's to set: the divider's would flash and be gone.
+        if let frame = window?.contentView?.superview, pointerIsElsewhere(at: event.locationInWindow, in: frame) {
+            linkPreview.leave()
+            hideRefUnderline()
+            return
+        }
         super.mouseMoved(with: event)
         if isPlacingNote { NSCursor.crosshair.set(); return }
         guard let (page, pp) = locate(event.locationInWindow) else { linkPreview.leave(); hideRefUnderline(); return }
