@@ -66,7 +66,7 @@ How each item can be checked (the *Check* column):
 | # | What you observe | Check | Code |
 |---|---|---|---|
 | W1 | **⌃⌘N** with text selected adds a note to that passage. With nothing selected, a hint asks you to click on the page where the note should go, and Esc cancels. **⌃⌘H** highlights without a note. | `selftest` | `DocumentWindowController` |
-| W2 | While you write, the note shows its LaTeX source in place. **⌘↩** or **Esc** finishes and typesets it. **⌘.** discards this round of edits and puts the note back as it was, in the file too if it was saved meanwhile. | `selftest` | `DocumentWindowController` (Writing notes) |
+| W2 | While you write, the note shows its LaTeX source in place. **⌘↩** or **Esc** finishes and typesets it, and leaves its card open, whether the note is new, added to a highlight or was folded before. **⌘.** discards this round of edits and puts the note back as it was, in the file too if it was saved meanwhile. | `selftest` | `DocumentWindowController` (Writing notes) |
 | W3 | A new note left empty disappears. A change of whitespace only is not a change. | `selftest` | same |
 | W4 | The first keystroke marks the document edited. Quitting or closing while writing keeps the note being written. | `by hand` | `AppDelegate`, `LemmaDocument` |
 | W5 | Adding, editing, deleting, recolouring and moving a note can each be undone and redone. Deleting a note you are still writing leaves no undo step. | `selftest` | `DocumentWindowController` (Undoable changes) |
