@@ -377,9 +377,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     }
 
     private func savePosition() {
-        guard let key = positionKey, let doc = reader.document, let page = reader.currentPage else { return }
-        var info: [String: Any] = ["page": doc.index(for: page), "auto": reader.autoScales, "scale": reader.scaleFactor]
-        if let dest = reader.currentDestination { info["y"] = dest.point.y }
+        // Page and height from the same point. `currentPage` is the page in the middle, another one near
+        // the end of a page, and `currentDestination` is off by the height of the toolbar.
+        guard let key = positionKey, let doc = reader.document, let place = reader.readingPlace else { return }
+        var info: [String: Any] = ["page": doc.index(for: place.page), "y": place.y,
+                                   "auto": reader.autoScales, "scale": reader.scaleFactor]
         // The window as it was last used; in full screen, the window it had before.
         if let window, !window.styleMask.contains(.fullScreen) { info["frame"] = NSStringFromRect(window.frame) }
         else if let old = savedPosition?["frame"] { info["frame"] = old }

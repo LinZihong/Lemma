@@ -79,6 +79,13 @@ final class ReaderView: PDFView {
         return CGPoint(x: r.midX, y: isFlipped ? r.minY + 1 : r.maxY - 1)
     }
 
+    /// The page at the top of what shows, and how high on it that is: where `go(to:)` puts a destination.
+    var readingPlace: (page: PDFPage, y: CGFloat)? {
+        guard let page = page(for: topOfReading, nearest: true) else { return nil }
+        let r = clearRect
+        return (page, convert(CGPoint(x: r.midX, y: isFlipped ? r.minY : r.maxY), to: page).y)
+    }
+
     /// Keeps the line being read where it is while the view changes width and zoom, in every frame, until
     /// `letGoOfPlace`. (`currentDestination` and `go(to:)` do not serve: they disagree by the height of
     /// the toolbar, so each round moved the page, and going back at the end was a jump.)
