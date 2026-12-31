@@ -721,14 +721,22 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         guard new != expanded else { return }
         let rows = IndexSet(items.indices.filter { [expanded, new].contains(ObjectIdentifier(items[$0].0)) })
         expanded = new
-        table.reloadData(forRowIndexes: rows, columnIndexes: [0])
+        // Only the note's image changes, in the cell that is there (a row with no cell yet is typeset
+        // when it appears). Not reloadData(forRowIndexes:): on macOS 26 it replaces the cell but leaves
+        // the row's constraints on the old one, so the row keeps its height, and the next change of
+        // width (dragging the sidebar's divider) can crash on the freed cell. Not reloadData() either:
+        // after it, AppKit does not report the next deselection.
+        for row in rows {
+            guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? NoteCell else { continue }
+            let (a, page) = items[row]
+            cell.body.image = typeset(a, page: page, width: noteWidth)
+        }
         table.noteHeightOfRows(withIndexesChanged: rows)
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let (a, page) = items[row]
-        let width = max(140, tableView.bounds.width - 30)
-        let cell = NSTableCellView()
+        let cell = NoteCell()
         let lead = NSTextField(labelWithString: "")
         lead.lineBreakMode = .byTruncatingTail
         lead.font = .systemFont(ofSize: 11)
@@ -745,7 +753,8 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         let top = NSStackView(views: [dot, lead, NSView(), pageLabel])
         top.alignment = .centerY
         top.spacing = 6
-        let body = NSImageView(image: typeset(a, page: page, width: width))
+        let body = cell.body
+        body.image = typeset(a, page: page, width: noteWidth)
         body.imageAlignment = .alignTopLeft
         body.imageScaling = .scaleNone
         body.setAccessibilityLabel(Comments.source(a))
@@ -756,6 +765,10 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         stack.alignment = .leading
         stack.spacing = 5
         stack.edgeInsets = NSEdgeInsets(top: 9, left: 6, bottom: 9, right: 4)
+        // Nothing in the row may stretch, or the row stays tall when its note folds back.
+        body.setContentHuggingPriority(.required, for: .vertical)
+        top.setHuggingPriority(.required, for: .vertical)
+        stack.setHuggingPriority(.required, for: .vertical)
         stack.translatesAutoresizingMaskIntoConstraints = false
         top.translatesAutoresizingMaskIntoConstraints = false
         cell.addSubview(stack)
@@ -768,6 +781,9 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         ])
         return cell
     }
+
+    /// The width a note is typeset at: the list's, less the row's margins.
+    private var noteWidth: CGFloat { max(140, table.bounds.width - 30) }
 
     /// The note typeset at the list's width, in the list's ink; long notes show their
     /// first lines unless the row is selected.
@@ -831,6 +847,11 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         menu.addItem(.separator())
         menu.addItem(delete)
     }
+}
+
+/// A row of the Notes list; `body` is the typeset note.
+private final class NoteCell: NSTableCellView {
+    let body = NSImageView()
 }
 
 /// Editor for the macros that belong to one paper.
