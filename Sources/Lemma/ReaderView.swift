@@ -73,6 +73,7 @@ final class ReaderView: PDFView {
     private var isKeepingPlace = false
     /// Changes under way: a second one can begin before the first is over.
     private var placeHolds = 0
+    private var inputDuringHold: Any?
 
     private var topOfReading: CGPoint {
         let r = clearRect
@@ -91,6 +92,7 @@ final class ReaderView: PDFView {
     /// the toolbar, so each round moved the page, and going back at the end was a jump.)
     func holdPlace() {
         placeHolds += 1
+        watchInput()
         guard heldPlace == nil, let page = page(for: topOfReading, nearest: true) else { return }
         heldPlace = (page, convert(topOfReading, to: page))
     }
@@ -101,7 +103,30 @@ final class ReaderView: PDFView {
         placeHolds -= 1
         guard placeHolds == 0 else { return }
         heldPlace = nil
+        inputDuringHold.map(NSEvent.removeMonitor)
+        inputDuringHold = nil
         centreAtFit()
+    }
+
+    /// The reader's own move wins over the place held: a scroll lets go of it, and after a key or a click
+    /// (Page Down, a link, a note in the list) the place gone to is held. Seen before anything handles
+    /// it, because PDFKit's scroll view takes the wheel without passing it on to this view.
+    private func watchInput() {
+        guard inputDuringHold == nil else { return }
+        inputDuringHold = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown, .leftMouseDown]) { [weak self] event in
+            guard let self, event.window === self.window else { return event }
+            if event.type == .scrollWheel {
+                if self.bounds.contains(self.convert(event.locationInWindow, from: nil)) { self.heldPlace = nil }
+                return event
+            }
+            guard self.heldPlace != nil else { return event }
+            self.heldPlace = nil
+            DispatchQueue.main.async {
+                guard self.placeHolds > 0, self.heldPlace == nil, let page = self.page(for: self.topOfReading, nearest: true) else { return }
+                self.heldPlace = (page, self.convert(self.topOfReading, to: page))
+            }
+            return event
+        }
     }
 
     private func keepPlace() {
@@ -564,7 +589,6 @@ final class ReaderView: PDFView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        heldPlace = nil
         hideRefUnderline()
         linkPreview.close()
         super.scrollWheel(with: event)

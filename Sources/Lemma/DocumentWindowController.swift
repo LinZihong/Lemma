@@ -1044,7 +1044,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             guard let self else { return }
             self.reader.autoScales = true
             self.reader.layoutSubtreeIfNeeded()
-            if restore { self.reader.letGoOfPlace() }
+            // The panel, animated by the split view, can take a moment longer than the zoom.
+            if restore { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.reader.letGoOfPlace() } }
             self.pageChanged()
         })
     }
