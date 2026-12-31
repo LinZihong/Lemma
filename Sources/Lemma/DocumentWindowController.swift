@@ -111,7 +111,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         reader.cards.onSync = { [weak self] in self?.positionEditor() }
         reader.cards.onPlacementsChanged = { [weak self] in self?.placed = [:] }
 
-        notesList.onSelect = { [weak self] a, page in self?.reveal(a, on: page) }
+        notesList.onSelect = { [weak self] a, page in self?.reveal(a, on: page, takingFocus: false) }
         notesList.onEdit = { [weak self] a in self?.beginEditing(a, isNew: false) }
         notesList.onDelete = { [weak self] a in self?.deleteComment(a) }
         notesList.onEditMacros = { [weak self] anchor in self?.showPaperMacros(from: anchor) }
@@ -978,12 +978,13 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         reveal(target.0, on: target.1)
     }
 
-    /// Shows a note: scrolls only as far as needed, selects it and opens its card.
-    private func reveal(_ a: PDFAnnotation, on page: PDFPage) {
+    /// Shows a note: scrolls only as far as needed, selects it and opens its card. Chosen in the Notes
+    /// list, the list keeps the focus, so the arrow keys go on from there.
+    private func reveal(_ a: PDFAnnotation, on page: PDFPage, takingFocus: Bool = true) {
         if Comments.hasCard(a) && !isOpen(a) { setOpen(a, true) }
         reader.select(a)
         scrollToShow(commentFootprint(a, on: page), on: page)
-        window?.makeFirstResponder(reader)
+        if takingFocus { window?.makeFirstResponder(reader) }
     }
 
     /// Scrolls the least distance that shows `rect` (page space) clear of the toolbar.

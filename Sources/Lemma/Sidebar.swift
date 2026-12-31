@@ -594,6 +594,11 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         table.delegate = self
         table.target = self
         table.action = #selector(clicked)
+        table.onArrow = { [weak self] row in
+            guard let self, row < self.items.count else { return }
+            self.onSelect?(self.items[row].0, self.items[row].1)
+        }
+        table.onNoteKey = { [weak self] event in self?.pdfView?.keyDown(with: event) }
         table.onDoubleClick = { [weak self] row in
             guard let self, row < self.items.count else { return }
             self.onEdit?(self.items[row].0)
@@ -685,13 +690,8 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         guard let a, let row = items.firstIndex(where: { $0.0 === a }) else { table.deselectAll(nil); return }
         table.selectRowIndexes([row], byExtendingSelection: false)
         guard scroll else { return }
-        // Rows get their real heights only when laid out (a note folding above, rows not shown before),
-        // which moves this one: scroll until it stays in view.
-        for _ in 0..<4 {
-            table.window?.layoutIfNeeded()
-            if table.visibleRect.contains(table.rect(ofRow: row)) { break }
-            table.scrollRowToVisible(row)
-        }
+        table.scrollRowToVisible(row)
+        table.hold(row, whole: true)
     }
 
     func focusFilter() { view.window?.makeFirstResponder(filter) }
@@ -731,7 +731,8 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         guard new != expanded else { return }
         let rows = IndexSet(items.indices.filter { [expanded, new].contains(ObjectIdentifier(items[$0].0)) })
         expanded = new
-        let top = new == nil ? 0 : table.rect(ofRow: row).minY - scroll.contentView.bounds.minY
+        // A long note folding above would carry the clicked row away.
+        if new != nil, table.isTakingClick { table.hold(row, whole: false) }
         // Only the note's image changes, in the cell that is there (a row with no cell yet is typeset
         // when it appears). Not reloadData(forRowIndexes:): on macOS 26 it replaces the cell but leaves
         // the row's constraints on the old one, so the row keeps its height, and the next change of
@@ -743,21 +744,6 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
             cell.body.image = typeset(a, page: page, width: noteWidth)
         }
         table.noteHeightOfRows(withIndexesChanged: rows)
-        // A long note folding above would carry the clicked row away: scroll with it, as far as the
-        // list goes. The new heights are known only once this selection is done with.
-        guard let new, table.isTakingClick else { return }
-        DispatchQueue.main.async { [weak self] in self?.keep(new, at: top) }
-    }
-
-    /// Scrolls so that the row of a note is `top` below the top of the list again.
-    private func keep(_ note: ObjectIdentifier, at top: CGFloat) {
-        guard expanded == note, let row = items.firstIndex(where: { ObjectIdentifier($0.0) == note }) else { return }
-        table.window?.layoutIfNeeded()
-        let clip = scroll.contentView
-        let y = min(max(0, table.rect(ofRow: row).minY - top), max(0, table.frame.height - clip.bounds.height))
-        guard abs(y - clip.bounds.minY) > 0.5 else { return }
-        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
-        scroll.reflectScrolledClipView(clip)
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -876,9 +862,14 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
     }
 }
 
-/// The Notes list's table. A double click is on the row its first click was on: that click can
-/// fold a long note above, and another row is then under the pointer for the second.
+/// The Notes list's table. It keeps the focus after a click, so the arrow keys go from note to note;
+/// the keys that act on a note (Return, Delete, Space, Esc) do what they do on the page.
 private final class NotesTable: NSTableView {
+    /// The arrow keys selected this row.
+    var onArrow: ((Int) -> Void)?
+    var onNoteKey: ((NSEvent) -> Void)?
+    /// A double click is on the row its first click was on: that click can fold a long note above,
+    /// and another row is then under the pointer for the second.
     var onDoubleClick: ((Int) -> Void)?
     private(set) var isTakingClick = false
     private var firstRow = -1
@@ -892,6 +883,59 @@ private final class NotesTable: NSTableView {
             return
         }
         if event.clickCount == 2, firstRow >= 0 { onDoubleClick?(firstRow) }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 36, 76, 49, 51, 117, 53: onNoteKey?(event)
+        case 125, 126 where event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]):
+            let before = selectedRow
+            super.keyDown(with: event)
+            guard selectedRow >= 0, selectedRow != before else { return }
+            hold(selectedRow, whole: true)
+            onArrow?(selectedRow)
+        default: super.keyDown(with: event)
+        }
+    }
+
+    // MARK: Keeping a row in place
+
+    /// The row kept in place while the rows take their new heights, and how far below the top of the
+    /// list. Corrected in the same layout as the heights, so no frame shows the row elsewhere.
+    private var held: (row: Int, top: CGFloat, whole: Bool)?
+
+    /// Keeps a row where it is now on screen, as far as the list can scroll; `whole` moves it only as
+    /// much as it takes to show all of it.
+    func hold(_ row: Int, whole: Bool) {
+        guard let clip = enclosingScrollView?.contentView else { return }
+        let first = held == nil
+        held = (row, rect(ofRow: row).minY - clip.bounds.minY, whole)
+        guard first else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.window?.layoutIfNeeded()
+            self?.keepHeld()
+            self?.held = nil
+        }
+    }
+
+    override func tile() {
+        super.tile()
+        keepHeld()
+    }
+
+    override func layout() {
+        super.layout()
+        keepHeld()
+    }
+
+    private func keepHeld() {
+        guard let (row, top, whole) = held, row < numberOfRows, let scroll = enclosingScrollView else { return }
+        let clip = scroll.contentView, r = rect(ofRow: row)
+        let place = whole ? max(0, min(top, clip.bounds.height - r.height)) : top
+        let y = min(max(0, r.minY - place), max(0, frame.height - clip.bounds.height))
+        guard abs(y - clip.bounds.minY) > 0.5 else { return }
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
+        scroll.reflectScrolledClipView(clip)
     }
 }
 
