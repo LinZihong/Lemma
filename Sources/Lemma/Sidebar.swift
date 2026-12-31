@@ -685,8 +685,13 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         guard let a, let row = items.firstIndex(where: { $0.0 === a }) else { table.deselectAll(nil); return }
         table.selectRowIndexes([row], byExtendingSelection: false)
         guard scroll else { return }
-        table.window?.layoutIfNeeded()   // a long note folding above moves the row
-        table.scrollRowToVisible(row)
+        // Rows get their real heights only when laid out (a note folding above, rows not shown before),
+        // which moves this one: scroll until it stays in view.
+        for _ in 0..<4 {
+            table.window?.layoutIfNeeded()
+            if table.visibleRect.contains(table.rect(ofRow: row)) { break }
+            table.scrollRowToVisible(row)
+        }
     }
 
     func focusFilter() { view.window?.makeFirstResponder(filter) }
@@ -778,6 +783,10 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         body.image = typeset(a, page: page, width: noteWidth)
         body.imageAlignment = .alignTopLeft
         body.imageScaling = .scaleNone
+        // A formula wider than the list is cut off at its edge. Else it would widen the whole row, and
+        // the title would run past the sidebar with it.
+        body.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        body.clipsToBounds = true
         body.setAccessibilityLabel(Comments.source(a))
         body.setAccessibilityRole(.staticText)
         cell.setAccessibilityLabel([lead.stringValue, pageTitle(page), Comments.source(a)].filter { !$0.isEmpty }.joined(separator: ", "))
@@ -803,14 +812,17 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         return cell
     }
 
-    /// The width a note is typeset at: the list's, less the row's margins.
-    private var noteWidth: CGFloat { max(140, table.bounds.width - 30) }
+    /// The width a note is typeset at: its cell's, less the margins in `viewFor` (6 and 4 pt).
+    private var noteWidth: CGFloat {
+        let cell = table.numberOfRows > 0 ? table.frameOfCell(atColumn: 0, row: 0).width : table.bounds.width - 32
+        return max(140, cell - 10)
+    }
 
     /// The note typeset at the list's width, in the list's ink; long notes show their
     /// first lines unless the row is selected.
     private func typeset(_ a: PDFAnnotation, page: PDFPage, width: CGFloat) -> NSImage {
         let fs: CGFloat = 12.5
-        let maxW = width - 6
+        let maxW = width - 2   // the image is 2 pt wider than the text
         let text = Comments.source(a)
         let key = "\(text)\u{0}\(Settings.preamble(for: page.document))\u{0}\(maxW)\u{0}\(Settings.proseFont.rawValue)"
         let layout: NoteLayout
