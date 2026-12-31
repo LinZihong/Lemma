@@ -116,6 +116,8 @@ private struct QuietScroller: NSViewRepresentable {
                 while let v = around {
                     if let scroll = Finder.editor(in: v) {
                         scroll.autohidesScrollers = true
+                        // Needed as well: the system's kind stays shown until the text first changes.
+                        scroll.scrollerStyle = .overlay
                         return
                     }
                     around = v.superview
