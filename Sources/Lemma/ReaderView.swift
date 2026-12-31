@@ -66,6 +66,52 @@ final class ReaderView: PDFView {
         return r
     }
 
+    // MARK: Staying at the same spot
+
+    /// The line being read: the page point just under the toolbar, in the middle.
+    private var heldPlace: (page: PDFPage, point: CGPoint)?
+    private var isKeepingPlace = false
+    /// Changes under way: a second one can begin before the first is over.
+    private var placeHolds = 0
+
+    private var topOfReading: CGPoint {
+        let r = clearRect
+        return CGPoint(x: r.midX, y: isFlipped ? r.minY + 1 : r.maxY - 1)
+    }
+
+    /// Keeps the line being read where it is while the view changes width and zoom, in every frame, until
+    /// `letGoOfPlace`. (`currentDestination` and `go(to:)` do not serve: they disagree by the height of
+    /// the toolbar, so each round moved the page, and going back at the end was a jump.)
+    func holdPlace() {
+        placeHolds += 1
+        guard heldPlace == nil, let page = page(for: topOfReading, nearest: true) else { return }
+        heldPlace = (page, convert(topOfReading, to: page))
+    }
+
+    func letGoOfPlace() {
+        guard placeHolds > 0 else { return }
+        keepPlace()
+        placeHolds -= 1
+        guard placeHolds == 0 else { return }
+        heldPlace = nil
+        centreAtFit()
+    }
+
+    private func keepPlace() {
+        guard let (page, point) = heldPlace, !isKeepingPlace, let doc = documentView,
+              let clip = doc.enclosingScrollView?.contentView else { return }
+        let now = doc.convert(convert(point, from: page), from: self), wanted = doc.convert(topOfReading, from: self)
+        var b = clip.bounds
+        b.origin.x += now.x - wanted.x
+        b.origin.y += now.y - wanted.y
+        b = clip.constrainBoundsRect(b)
+        guard abs(b.minX - clip.bounds.minX) > 0.25 || abs(b.minY - clip.bounds.minY) > 0.25 else { return }
+        isKeepingPlace = true
+        clip.scroll(to: b.origin)
+        clip.enclosingScrollView?.reflectScrolledClipView(clip)
+        isKeepingPlace = false
+    }
+
     // MARK: Centred at fit
 
     private var centring: [NSObjectProtocol] = []
@@ -81,13 +127,16 @@ final class ReaderView: PDFView {
         clip.postsFrameChangedNotifications = true
         // Within the scroll itself, so no frame shows the page to one side.
         centring = [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification].map { name in
-            NotificationCenter.default.addObserver(forName: name, object: clip, queue: nil) { [weak self] _ in self?.centreAtFit() }
+            NotificationCenter.default.addObserver(forName: name, object: clip, queue: nil) { [weak self] _ in
+                guard let self else { return }
+                if self.heldPlace != nil { self.keepPlace() } else { self.centreAtFit() }
+            }
         }
         centreAtFit()
     }
 
     private func centreAtFit() {
-        guard autoScales, let scroll = documentView?.enclosingScrollView, scroll.scrollerStyle == .legacy,
+        guard autoScales, !isKeepingPlace, let scroll = documentView?.enclosingScrollView, scroll.scrollerStyle == .legacy,
               let scroller = scroll.verticalScroller, !scroller.isHidden else { return }
         let clip = scroll.contentView, pages = clip.documentRect
         let hidden = pages.width - clip.bounds.width
@@ -508,6 +557,7 @@ final class ReaderView: PDFView {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        heldPlace = nil
         hideRefUnderline()
         linkPreview.close()
         super.scrollWheel(with: event)

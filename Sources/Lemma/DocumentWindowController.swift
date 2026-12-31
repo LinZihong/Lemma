@@ -1013,7 +1013,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     /// `restore` false: the caller moves the view itself (search goes to its match).
     func keepingPlace(_ change: () -> Void, restore: Bool) {
-        let dest = restore ? reader.currentDestination : nil
+        if restore { reader.holdPlace() }
         let auto = reader.autoScales
         let opening = sidebarItem.isCollapsed
         // The sidebar keeps its width while collapsed, so this is right for opening too.
@@ -1021,7 +1021,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         guard auto, !Glide.reduceMotion, let scroll = reader.documentView?.enclosingScrollView, scroll.allowsMagnification else {
             change()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                if let dest { self?.reader.go(to: dest) }
+                if restore { self?.reader.letGoOfPlace() }
                 self?.pageChanged()
             }
             return
@@ -1041,7 +1041,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         }, completionHandler: { [weak self] in
             guard let self else { return }
             self.reader.autoScales = true
-            if let dest { self.reader.go(to: dest) }
+            self.reader.layoutSubtreeIfNeeded()
+            if restore { self.reader.letGoOfPlace() }
             self.pageChanged()
         })
     }
