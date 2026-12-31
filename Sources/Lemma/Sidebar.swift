@@ -18,13 +18,13 @@ final class NavigatorViewController: NSViewController, NSOutlineViewDataSource, 
                                         ("text.bubble", "Notes")])
     private let container = NSView()
     private let outlineView = NSOutlineView()
-    private let outlineScroll = SidebarScrollView()
+    private let outlineScroll = QuietScrollView()
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
     private(set) var mode: SidebarMode = .outline
 
     // Search results temporarily replace the content.
     private let resultsTable = NSTableView()
-    private let resultsScroll = SidebarScrollView()
+    private let resultsScroll = QuietScrollView()
     private let resultsHeader = NSTextField(labelWithString: "")
     private var results: [PDFSelection] = []
     private var resultsQuery = ""
@@ -376,10 +376,10 @@ final class NavigatorViewController: NSViewController, NSOutlineViewDataSource, 
     }
 }
 
-/// The sidebar's lists scroll with an overlay scroller, shown while scrolling, also when a mouse is
+/// The sidebar's lists and the macros scroll with an overlay scroller, shown while scrolling, also when a mouse is
 /// connected and the system's take up room and stay: that one showed beside lists too short to
 /// scroll, and coming and going it would change the width the notes are typeset at.
-final class SidebarScrollView: NSScrollView {
+final class QuietScrollView: NSScrollView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         hasVerticalScroller = true
@@ -458,7 +458,7 @@ final class IconTabs: NSView {
 final class PagesListController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     weak var pdfView: ReaderView?
     private let table = NSTableView()
-    private let scroll = SidebarScrollView()
+    private let scroll = QuietScrollView()
     private var cache: [Int: NSImage] = [:]
     private var thumbWidth: CGFloat = 132
 
@@ -578,7 +578,7 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
     private let filter = NSSearchField()
     private let moreButton = NSButton()
     private let table = NotesTable()
-    private let scroll = SidebarScrollView()
+    private let scroll = QuietScrollView()
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
     private var all: [(PDFAnnotation, PDFPage)] = []
     private var items: [(PDFAnnotation, PDFPage)] = []
@@ -1078,9 +1078,8 @@ final class PaperMacrosEditor: NSViewController {
         textView.string = initial.isEmpty ? "% e.g. \\newcommand{\\Hcal}{\\mathcal{H}}\n" : initial
         textView.isVerticallyResizable = true
         textView.autoresizingMask = [.width]
-        let scroll = NSScrollView()
+        let scroll = QuietScrollView()
         scroll.documentView = textView
-        scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
         let done = NSButton(title: "Done", target: self, action: #selector(done))
         done.bezelStyle = .glass

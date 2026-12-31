@@ -99,6 +99,41 @@ enum Settings {
 
 // MARK: - Settings window
 
+/// Behind a `TextEditor`: hides its scroller when there is nothing to scroll. SwiftUI offers no way to
+/// say so, and with a mouse connected the scroller shows beside a single line. (The editor grows with
+/// its text, so it is the settings that scroll.)
+private struct QuietScroller: NSViewRepresentable {
+    final class Finder: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            quieten()
+        }
+
+        /// The nearest text view around this one. Not found, the scroller stays as it was.
+        func quieten() {
+            DispatchQueue.main.async { [weak self] in
+                var around = self?.superview
+                while let v = around {
+                    if let scroll = Finder.editor(in: v) {
+                        scroll.autohidesScrollers = true
+                        return
+                    }
+                    around = v.superview
+                }
+            }
+        }
+
+        private static func editor(in v: NSView) -> NSScrollView? {
+            if let s = v as? NSScrollView, s.documentView is NSTextView { return s }
+            for sub in v.subviews { if let s = editor(in: sub) { return s } }
+            return nil
+        }
+    }
+
+    func makeNSView(context: Context) -> Finder { Finder() }
+    func updateNSView(_ view: Finder, context: Context) { view.quieten() }
+}
+
 struct SettingsView: View {
     @AppStorage("preamble") private var preamble = Settings.defaultPreamble
     @AppStorage("fontSize") private var fontSize = 10.0
@@ -117,6 +152,7 @@ struct SettingsView: View {
                     .autocorrectionDisabled()
                     .frame(minHeight: 200)
                     .scrollContentBackground(.hidden)
+                    .background(QuietScroller())
                     .padding(6)
                     .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
                 HStack {
