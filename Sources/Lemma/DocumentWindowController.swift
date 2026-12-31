@@ -550,20 +550,20 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         let best = candidates.enumerated().min { (cost($0.element), $0.offset) < (cost($1.element), $1.offset) }!.element
         var p = best.0
         let w = best.1
-        // Its real height, at this width (typesetting is cached).
-        let h = size(w).height
+        // Its real size, at this width (typesetting is cached): a short note's card is narrower than `w`.
+        let real = size(w), h = real.height
         // Still on an open card: step away from its own note, past them, until it overlaps none.
         let goesUp = p.y - h >= icon.maxY - 0.5
         var moved = true, guardCount = 0
         while moved && guardCount < openCards.count + 1 {
             moved = false; guardCount += 1
-            for r in openCards where r.intersects(CGRect(x: p.x, y: p.y - h, width: w, height: h)) {
+            for r in openCards where r.intersects(CGRect(x: p.x, y: p.y - h, width: real.width, height: h)) {
                 p.y = goesUp ? r.maxY + 6 + h : r.minY - 6; moved = true
             }
         }
         // Keep it on the page.
         p.y = min(box.maxY - 2, max(p.y, box.minY + h + 2))
-        p.x = max(box.minX + 2, min(p.x, box.maxX - size(w).width - 2))
+        p.x = max(box.minX + 2, min(p.x, box.maxX - real.width - 2))
         return (p, w)
     }
 
