@@ -73,6 +73,7 @@ How each item can be checked (the *Check* column):
 | W6 | The colour picked in the toolbar is used by both buttons, by ⌃⌘H and by ⌃⌘N, until Lemma quits. Recolouring one note from its right-click menu changes only that note. Only Settings changes the default colour. | `by hand` | `DocumentWindowController` |
 | W7 | The editor opens without scrolling the page unless it does not fit. An editor above its note grows upward, so it never covers the note. | `by hand` | `DocumentWindowController` |
 | W8 | A note being written for the first time shows its icon beside the editor from the start, a note on a passage as a sticky note does; left empty, it goes with its icon. The editor is tinted in the note's colour, as its card is, follows the swatch picked, and stays light in dark mode. | `LEMMA_SELFTEST_FRESHNOTE` | `CardLayer` |
+| W9 | Text replacements set up in System Settings (say "etale" to "étale") apply while you write a note, the last word before **⌘↩** included, but never inside math, a command's name or a label. Quotes and dashes are left as typed. | `by hand` | `NoteEditor` |
 
 ## 4. Typesetting
 

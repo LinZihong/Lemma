@@ -484,7 +484,8 @@ final class CommentEditor: NSView, NSTextViewDelegate {
         textView.textContainerInset = NSSize(width: 0, height: 2)
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
-        textView.isAutomaticTextReplacementEnabled = false
+        // The replacements set up in System Settings, in prose only (see LaTeXTextView).
+        textView.isAutomaticTextReplacementEnabled = NSSpellChecker.isAutomaticTextReplacementEnabled
         textView.isAutomaticSpellingCorrectionEnabled = false
         textView.isContinuousSpellCheckingEnabled = false
         textView.isGrammarCheckingEnabled = false
@@ -585,6 +586,7 @@ final class CommentEditor: NSView, NSTextViewDelegate {
     private var committed = false
     func commit() {
         guard !committed else { return }
+        if edited { textView.replaceLastWord() }
         committed = true
         onCommit?(textView.string)
     }
