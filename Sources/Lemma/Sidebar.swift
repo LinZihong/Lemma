@@ -562,7 +562,7 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
 
     private let filter = NSSearchField()
     private let moreButton = NSButton()
-    private let table = NSTableView()
+    private let table = NotesTable()
     private let scroll = NSScrollView()
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
     private var all: [(PDFAnnotation, PDFPage)] = []
@@ -594,7 +594,10 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         table.delegate = self
         table.target = self
         table.action = #selector(clicked)
-        table.doubleAction = #selector(doubleClicked)
+        table.onDoubleClick = { [weak self] row in
+            guard let self, row < self.items.count else { return }
+            self.onEdit?(self.items[row].0)
+        }
         table.usesAutomaticRowHeights = true
         table.backgroundColor = .clear
         let rowMenu = NSMenu()
@@ -681,7 +684,9 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
     func select(_ a: PDFAnnotation?, scroll: Bool = true) {
         guard let a, let row = items.firstIndex(where: { $0.0 === a }) else { table.deselectAll(nil); return }
         table.selectRowIndexes([row], byExtendingSelection: false)
-        if scroll { table.scrollRowToVisible(row) }
+        guard scroll else { return }
+        table.window?.layoutIfNeeded()   // a long note folding above moves the row
+        table.scrollRowToVisible(row)
     }
 
     func focusFilter() { view.window?.makeFirstResponder(filter) }
@@ -721,6 +726,7 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         guard new != expanded else { return }
         let rows = IndexSet(items.indices.filter { [expanded, new].contains(ObjectIdentifier(items[$0].0)) })
         expanded = new
+        let top = new == nil ? 0 : table.rect(ofRow: row).minY - scroll.contentView.bounds.minY
         // Only the note's image changes, in the cell that is there (a row with no cell yet is typeset
         // when it appears). Not reloadData(forRowIndexes:): on macOS 26 it replaces the cell but leaves
         // the row's constraints on the old one, so the row keeps its height, and the next change of
@@ -732,6 +738,21 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
             cell.body.image = typeset(a, page: page, width: noteWidth)
         }
         table.noteHeightOfRows(withIndexesChanged: rows)
+        // A long note folding above would carry the clicked row away: scroll with it, as far as the
+        // list goes. The new heights are known only once this selection is done with.
+        guard let new, table.isTakingClick else { return }
+        DispatchQueue.main.async { [weak self] in self?.keep(new, at: top) }
+    }
+
+    /// Scrolls so that the row of a note is `top` below the top of the list again.
+    private func keep(_ note: ObjectIdentifier, at top: CGFloat) {
+        guard expanded == note, let row = items.firstIndex(where: { ObjectIdentifier($0.0) == note }) else { return }
+        table.window?.layoutIfNeeded()
+        let clip = scroll.contentView
+        let y = min(max(0, table.rect(ofRow: row).minY - top), max(0, table.frame.height - clip.bounds.height))
+        guard abs(y - clip.bounds.minY) > 0.5 else { return }
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
+        scroll.reflectScrolledClipView(clip)
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -830,12 +851,6 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         onSelect?(items[row].0, items[row].1)
     }
 
-    @objc private func doubleClicked() {
-        let row = table.clickedRow
-        guard row >= 0, row < items.count else { return }
-        onEdit?(items[row].0)
-    }
-
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         let row = table.clickedRow
@@ -846,6 +861,25 @@ final class NotesListController: NSViewController, NSTableViewDataSource, NSTabl
         menu.addItem(edit)
         menu.addItem(.separator())
         menu.addItem(delete)
+    }
+}
+
+/// The Notes list's table. A double click is on the row its first click was on: that click can
+/// fold a long note above, and another row is then under the pointer for the second.
+private final class NotesTable: NSTableView {
+    var onDoubleClick: ((Int) -> Void)?
+    private(set) var isTakingClick = false
+    private var firstRow = -1
+
+    override func mouseDown(with event: NSEvent) {
+        guard event.clickCount > 1 else {
+            firstRow = row(at: convert(event.locationInWindow, from: nil))
+            isTakingClick = true
+            super.mouseDown(with: event)
+            isTakingClick = false
+            return
+        }
+        if event.clickCount == 2, firstRow >= 0 { onDoubleClick?(firstRow) }
     }
 }
 
