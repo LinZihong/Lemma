@@ -46,6 +46,7 @@ How each item can be checked (the *Check* column):
 | F10 | Notes made in other readers (highlights with text, sticky notes, text boxes) show and work as Lemma notes. An old Preview popup that lost its links, sitting where Preview puts a note's popup, is linked back to that note. | `popups`, `by hand` | `NotePopups.detach` |
 | F11 | **File ▸ Export Reading Copy** writes a separate file with every note typeset on the page, the passages still highlighted, and no second note bubble beside each card. The original file is untouched. | `selftest` | `DocumentWindowController` (Sharing) |
 | F12 | **Tools ▸ Export Notes as Markdown** writes every note, including one still being written, in reading order with its passage, the LaTeX kept as it is. | `by hand` | `DocumentWindowController` |
+| F13 | **File ▸ Open in Preview** (**⌥⌘P**) shows the file in Preview with every note as it is now: changes are saved first, what is being written too, and the editor stays open. A file without changes is not written. | `by hand` | `LemmaDocument` |
 
 ## 2. Notes on screen
 

@@ -685,6 +685,14 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         }
     }
 
+    /// What is being typed is not in the note yet. (The document need not be marked edited: only the
+    /// first keystroke does that, and a save since then has cleared it.)
+    var hasUnsavedDraft: Bool {
+        guard let ed = editor else { return false }
+        let text = ed.textView.string
+        return text != (ed.annotation.contents ?? "") && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// Finishes the note being written (before closing the document).
     func commitEditing() { editor?.commit() }
 
