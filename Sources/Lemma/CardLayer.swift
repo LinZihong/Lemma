@@ -164,7 +164,12 @@ final class CommentCards {
         didSet {
             guard isZoomMoving != oldValue else { return }
             for v in cards.values { v.isSteady = isZoomMoving }
-            for v in noteIcons.values { v.isSteady = isZoomMoving }
+            if isZoomMoving { noteIcons.values.forEach { $0.showPicture() } } else {
+                // Made anew: an image view given its image back sets it a pixel away from where it was.
+                noteIcons.values.forEach { $0.removeFromSuperview() }
+                noteIcons = [:]
+                sync()
+            }
         }
     }
 
@@ -216,7 +221,6 @@ final class CommentCards {
                         if CommentCards.debugTiming, noteIcons[id] == nil { print(String(format: "icon new %.6f", CACurrentMediaTime())) }
                         let v = noteIcons[id] ?? {
                             let v = NoteIconView()
-                            v.isSteady = isZoomMoving
                             noteIcons[id] = v
                             return v
                         }()
@@ -229,6 +233,7 @@ final class CommentCards {
                         }
                         if v.frame != f { v.frame = f }
                         v.color = Comments.color(a)
+                        if isZoomMoving { v.showPicture() }
                     }
                     guard isOpen(a), a !== editing else { continue }
                     let r = cardRect(for: a, page: page)
@@ -365,7 +370,7 @@ extension NSView {
 /// rendering, dark rules on the note's colour, scaled into a 16 pt square.
 final class NoteIconView: NSView {
     weak var annotation: PDFAnnotation?
-    var color: NoteColor = .yellow { didSet { if color != oldValue, still == nil { image.image = NoteIconView.icon(color) } } }
+    var color: NoteColor = .yellow { didSet { if color != oldValue { image.image = NoteIconView.icon(color) } } }
     private let image: NSImageView = CommentCards.debugTiming ? TimedImageView() : NSImageView()
     /// With LEMMA_DEBUG_ICONTIMING, logs when the icon is drawn.
     final class TimedImageView: NSImageView {
@@ -383,19 +388,15 @@ final class NoteIconView: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    /// A picture stands in for the image view (see `CommentCards.isZoomMoving`). At rest the view
-    /// stays: the picture is not the same to the pixel.
-    var isSteady = false {
-        didSet {
-            guard isSteady != oldValue else { return }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            still?.removeFromSuperlayer()
-            still = isSteady ? NoteIconView.picture(color).flatMap(standIn) : nil
-            // Empty, not hidden (AppKit draws it all the same) or taken out (it came back a fraction of a pixel away).
-            image.image = still == nil ? NoteIconView.icon(color) : nil
-            CATransaction.commit()
-        }
+    /// A picture stands in for the image view from now on (see `CommentCards.isZoomMoving`).
+    func showPicture() {
+        guard still == nil, bounds.width > 0, let picture = NoteIconView.picture(color) else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        still = standIn(picture)
+        // Hidden is not enough: AppKit draws it all the same.
+        if still != nil { image.removeFromSuperview() }
+        CATransaction.commit()
     }
     private var still: CALayer?
     private static var pictures: [NoteColor: CGImage] = [:]
