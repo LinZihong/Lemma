@@ -74,6 +74,8 @@ final class ReaderView: PDFView {
     /// Changes under way: a second one can begin before the first is over.
     private var placeHolds = 0
     private var inputDuringHold: Any?
+    /// Where the button went down on the page during a hold (window coordinates), until it comes up.
+    private var pressedAt: CGPoint?
 
     private var topOfReading: CGPoint {
         let r = clearRect
@@ -103,6 +105,7 @@ final class ReaderView: PDFView {
         placeHolds -= 1
         guard placeHolds == 0 else { return }
         heldPlace = nil
+        pressedAt = nil
         inputDuringHold.map(NSEvent.removeMonitor)
         inputDuringHold = nil
         centreAtFit()
@@ -115,10 +118,14 @@ final class ReaderView: PDFView {
     /// it, because PDFKit's scroll view takes the wheel without passing it on to this view.
     private func watchInput() {
         guard inputDuringHold == nil else { return }
-        inputDuringHold = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown, .leftMouseDown]) { [weak self] event in
+        inputDuringHold = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown, .leftMouseDown, .leftMouseUp]) { [weak self] event in
+            if event.type == .leftMouseUp { self?.pressedAt = nil }
             guard let self, let window = self.window, event.window === window else { return event }
             if event.type == .leftMouseDown {
-                if window.contentLayoutRect.contains(event.locationInWindow) { self.heldPlace = nil }
+                if window.contentLayoutRect.contains(event.locationInWindow) {
+                    self.heldPlace = nil
+                    if self.bounds.contains(self.convert(event.locationInWindow, from: nil)) { self.pressedAt = event.locationInWindow }
+                }
                 return event
             }
             if event.type == .scrollWheel {
@@ -135,12 +142,77 @@ final class ReaderView: PDFView {
         }
     }
 
+    // MARK: Fitting while the sidebar moves
+
+    /// Zoom for each point of the view's width, while the view is at fit and the sidebar moves. The
+    /// zoom is taken from the width the panel leaves in every frame. An animation of its own, beside
+    /// the panel's, is never quite in step with it, and the margins swell and shrink by what they differ.
+    private var zoomPerWidth: CGFloat?
+    /// Changes under way, as in `placeHolds`.
+    private var fits = 0
+
+    /// Call at fit, or while this is already going on; until `stopFollowingWidth`, which goes back to fit.
+    /// Returns false when the view is not at fit.
+    func followWidth() -> Bool {
+        if zoomPerWidth == nil {
+            guard autoScales, bounds.width > 1, let scroll = documentView?.enclosingScrollView, scroll.allowsMagnification else { return false }
+            // The fit scale is proportional to the reader's width (measured: no fixed margin term).
+            zoomPerWidth = scroll.magnification / bounds.width
+            // PDFKit's own fitting moves the page after the line is put in its place.
+            autoScales = false
+            cards.isZoomMoving = true
+        }
+        fits += 1
+        return true
+    }
+
+    func stopFollowingWidth() {
+        guard fits > 0 else { return }
+        fits -= 1
+        guard fits == 0 else { return }
+        atTheSamePlace {
+            autoScales = true
+            layoutSubtreeIfNeeded()
+        }
+        zoomPerWidth = nil
+        cards.isZoomMoving = false
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        guard let k = zoomPerWidth, newSize.width > 1, let scroll = documentView?.enclosingScrollView else {
+            return super.setFrameSize(newSize)
+        }
+        // One pass over the cards for all of it.
+        cards.syncOnce {
+            atTheSamePlace {
+                super.setFrameSize(newSize)
+                scroll.magnification = k * newSize.width
+            }
+        }
+    }
+
+    /// One step of the zoom. The line held stays; once the reader has let go of it by moving, what is
+    /// under the toolbar now stays, wherever they went. While the button is down it is what is under
+    /// the pointer, so that a link is still there when the button comes up.
+    private func atTheSamePlace(_ step: () -> Void) {
+        func anchor() -> CGPoint { heldPlace == nil ? pressedAt.map { convert($0, from: nil) } ?? topOfReading : topOfReading }
+        let at = anchor()
+        let place = heldPlace ?? page(for: at, nearest: true).map { ($0, convert(at, to: $0)) }
+        step()
+        if let place { put(place, at: anchor()) }
+    }
+
     private func keepPlace() {
-        guard let (page, point) = heldPlace, !isKeepingPlace, let doc = documentView,
-              let clip = doc.enclosingScrollView?.contentView else { return }
-        let now = doc.convert(convert(point, from: page), from: self), wanted = doc.convert(topOfReading, from: self)
+        if let heldPlace { put(heldPlace, at: topOfReading) }
+    }
+
+    /// Scrolls so that a place on a page is at a point of this view.
+    private func put(_ place: (page: PDFPage, point: CGPoint), at wantedHere: CGPoint) {
+        guard !isKeepingPlace, let doc = documentView, let clip = doc.enclosingScrollView?.contentView else { return }
+        let now = doc.convert(convert(place.point, from: place.page), from: self), wanted = doc.convert(wantedHere, from: self)
         var b = clip.bounds
-        b.origin.x += now.x - wanted.x
+        // At fit the pages stay in the middle of what shows, as `centreAtFit` leaves them.
+        b.origin.x = zoomPerWidth == nil ? b.minX + now.x - wanted.x : clip.documentRect.midX - b.width / 2
         b.origin.y += now.y - wanted.y
         b = clip.constrainBoundsRect(b)
         guard abs(b.minX - clip.bounds.minX) > 0.25 || abs(b.minY - clip.bounds.minY) > 0.25 else { return }

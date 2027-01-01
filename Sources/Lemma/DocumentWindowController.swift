@@ -1008,46 +1008,30 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     // MARK: Keeping your place
 
     /// Opening or closing the sidebar: the page zooms to its new fit while the panel
-    /// slides, in the same animation, and you stay at the same spot.
-    private var lastSidebarWidth: CGFloat = 250
-
+    /// slides, and you stay at the same spot.
     func keepingPlace(_ change: () -> Void) { keepingPlace(change, restore: true) }
 
     /// `restore` false: the caller moves the view itself (search goes to its match).
     func keepingPlace(_ change: () -> Void, restore: Bool) {
         if restore { reader.holdPlace() }
-        let auto = reader.autoScales
-        let opening = sidebarItem.isCollapsed
-        // The sidebar keeps its width while collapsed, so this is right for opening too.
-        if navigator.view.frame.width > 1 { lastSidebarWidth = navigator.view.frame.width }
-        guard auto, !Glide.reduceMotion, let scroll = reader.documentView?.enclosingScrollView, scroll.allowsMagnification else {
-            change()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                if restore { self?.reader.letGoOfPlace() }
-                self?.pageChanged()
-            }
-            return
-        }
-        // The fit scale is proportional to the reader's width (measured: no fixed margin term).
-        let oldAvail = max(reader.bounds.width, 1)
-        let newAvail = max(oldAvail + (opening ? -lastSidebarWidth : lastSidebarWidth), 1)
-        let target = scroll.magnification * newAvail / oldAvail
-        reader.autoScales = false
-        // The split view animates the panel itself; the zoom runs alongside in its own group
-        // (nesting the two makes AppKit drop or undo the panel's animation).
+        // The split view animates the panel (or not, with Reduce Motion); the zoom follows the width it leaves.
+        let follows = reader.followWidth()
         change()
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.28
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0.1, 0.25, 1)
-            scroll.animator().magnification = target
-        }, completionHandler: { [weak self] in
+        whenSidebarRests { [weak self] in
             guard let self else { return }
-            self.reader.autoScales = true
-            self.reader.layoutSubtreeIfNeeded()
-            // The panel, animated by the split view, can take a moment longer than the zoom.
-            if restore { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.reader.letGoOfPlace() } }
+            if follows { self.reader.stopFollowingWidth() }
+            if restore { self.reader.letGoOfPlace() }
             self.pageChanged()
-        })
+        }
+    }
+
+    /// The panel's animation takes 0.25 s, more when it starts late: done once the width has been still for 0.05 s.
+    private func whenSidebarRests(after delay: TimeInterval = 0.25, width: CGFloat? = nil, _ done: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            let now = self.reader.bounds.width
+            if now == width { done() } else { self.whenSidebarRests(after: 0.05, width: now, done) }
+        }
     }
 
     private func setCollapsed(_ item: NSSplitViewItem, _ collapsed: Bool, restore: Bool = true) {

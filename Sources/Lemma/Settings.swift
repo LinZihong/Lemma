@@ -41,7 +41,17 @@ enum Settings {
         return paper.isEmpty ? preamble : preamble + "\n" + stripComments(paper)
     }
 
+    /// The last few results: every open card asks, each time the page moves.
+    private static var stripped: [String: String] = [:]
     static func stripComments(_ raw: String) -> String {
+        if let s = stripped[raw] { return s }
+        let s = withoutComments(raw)
+        if stripped.count > 20 { stripped = [:] }
+        stripped[raw] = s
+        return s
+    }
+
+    private static func withoutComments(_ raw: String) -> String {
         raw.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
             var out = ""
             var prev: Character = " "
