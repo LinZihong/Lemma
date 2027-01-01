@@ -6,7 +6,7 @@ import PDFKit
 /// it, and how long the main thread was busy. Run it through tools/sidebar-test.sh, which makes a copy
 /// of the app with its own bundle identifier: this refuses to run as Lemma itself. Development aid only.
 ///
-/// - LEMMA_SIDEBAR_TEST_CASES: some of `fit-contents,fit-pages,fit-notes,small,large,cards,cards-notes` (default all)
+/// - LEMMA_SIDEBAR_TEST_CASES: some of `fit-contents,fit-pages,fit-notes,small,large,single,two,cards,cards-notes` (default all)
 /// - LEMMA_SIDEBAR_TEST_ROUNDS: how often each case closes and opens (default 3)
 /// - LEMMA_SIDEBAR_TEST_PAGES: first makes a file of this many pages, with contents, from the PDF's
 /// - LEMMA_SIDEBAR_TEST_FULL: also prints every frame of each case's first round
@@ -72,7 +72,7 @@ import PDFKit
         let os = ProcessInfo.processInfo.operatingSystemVersionString, hz = window.screen?.maximumFramesPerSecond ?? 0
         print("macOS \(os); \(hz) Hz; \(reader.document?.pageCount ?? 0) pages; window \(Int(window.frame.width))x\(Int(window.frame.height)) at \(window.backingScaleFactor)x, \(shown ? "shown" : "invisible"); scrollers \(scroll.scrollerStyle == .legacy ? "stay" : "overlay"); reduce motion \(Glide.reduceMotion)")
         let fit = reader.scaleFactor
-        let all = ["fit-contents", "fit-pages", "fit-notes", "small", "large", "cards", "cards-notes"]
+        let all = ["fit-contents", "fit-pages", "fit-notes", "small", "large", "single", "two", "cards", "cards-notes"]
         let cases = env["LEMMA_SIDEBAR_TEST_CASES"].map { $0.split(separator: ",").map(String.init) } ?? all
         let rounds = env["LEMMA_SIDEBAR_TEST_ROUNDS"].flatMap(Int.init) ?? 3
         for c in cases {
@@ -81,6 +81,7 @@ import PDFKit
             case "fit-notes", "cards-notes": wc.navigator.show(.notes)
             default: wc.navigator.show(.outline)
             }
+            reader.displayMode = c == "single" ? .singlePage : c == "two" ? .twoUpContinuous : .singlePageContinuous
             if c == "small" { reader.autoScales = false; reader.scaleFactor = fit * 0.6 }
             else if c == "large" { reader.autoScales = false; reader.scaleFactor = fit * 1.6 }
             else { reader.autoScales = true }

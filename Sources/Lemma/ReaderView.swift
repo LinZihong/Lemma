@@ -144,20 +144,25 @@ final class ReaderView: PDFView {
 
     // MARK: Fitting while the sidebar moves
 
-    /// Zoom for each point of the view's width, while the view is at fit and the sidebar moves. The
-    /// zoom is taken from the width the panel leaves in every frame. An animation of its own, beside
-    /// the panel's, is never quite in step with it, and the margins swell and shrink by what they differ.
-    private var zoomPerWidth: CGFloat?
+    /// Set while the view is at fit and the sidebar moves: how far right of the view's middle the pages'
+    /// middle is (left of it, where a scroller stays). In each step the zoom is the fit for the width the
+    /// panel leaves. An animation of its own, beside the panel's, is never quite in step with it, and the
+    /// margins swell and shrink by what they differ.
+    private var fitOffset: CGFloat?
     /// Changes under way, as in `placeHolds`.
     private var fits = 0
+
+    private var middleOfPages: CGFloat? {
+        (documentView?.enclosingScrollView?.contentView).map { convert(CGPoint(x: $0.documentRect.midX, y: $0.bounds.midY), from: $0).x }
+    }
 
     /// Call at fit, or while this is already going on; until `stopFollowingWidth`, which goes back to fit.
     /// Returns false when the view is not at fit.
     func followWidth() -> Bool {
-        if zoomPerWidth == nil {
-            guard autoScales, bounds.width > 1, let scroll = documentView?.enclosingScrollView, scroll.allowsMagnification else { return false }
-            // The fit scale is proportional to the reader's width (measured: no fixed margin term).
-            zoomPerWidth = scroll.magnification / bounds.width
+        if fitOffset == nil {
+            guard autoScales, bounds.width > 1, let scroll = documentView?.enclosingScrollView, scroll.allowsMagnification,
+                  let middle = middleOfPages else { return false }
+            fitOffset = middle - bounds.midX
             // PDFKit's own fitting moves the page after the line is put in its place.
             autoScales = false
             cards.isZoomMoving = true
@@ -174,19 +179,21 @@ final class ReaderView: PDFView {
             autoScales = true
             layoutSubtreeIfNeeded()
         }
-        zoomPerWidth = nil
+        fitOffset = nil
         cards.isZoomMoving = false
     }
 
     override func setFrameSize(_ newSize: NSSize) {
-        guard let k = zoomPerWidth, newSize.width > 1, let scroll = documentView?.enclosingScrollView else {
+        guard fitOffset != nil, newSize.width > 1, let scroll = documentView?.enclosingScrollView else {
             return super.setFrameSize(newSize)
         }
         // One pass over the cards for all of it.
         cards.syncOnce {
             atTheSamePlace {
                 super.setFrameSize(newSize)
-                scroll.magnification = k * newSize.width
+                // Not simply in proportion to the width: a single page is fitted to the height as well.
+                let fit = scaleFactorForSizeToFit
+                if fit > 0 { scroll.magnification = fit }
             }
         }
     }
@@ -211,8 +218,9 @@ final class ReaderView: PDFView {
         guard !isKeepingPlace, let doc = documentView, let clip = doc.enclosingScrollView?.contentView else { return }
         let now = doc.convert(convert(place.point, from: place.page), from: self), wanted = doc.convert(wantedHere, from: self)
         var b = clip.bounds
-        // At fit the pages stay in the middle of what shows, as `centreAtFit` leaves them.
-        b.origin.x = zoomPerWidth == nil ? b.minX + now.x - wanted.x : clip.documentRect.midX - b.width / 2
+        // At fit the pages stay in the middle, as `centreAtFit` leaves them.
+        if let fitOffset { b.origin.x += clip.documentRect.midX - clip.convert(CGPoint(x: bounds.midX + fitOffset, y: bounds.midY), from: self).x }
+        else { b.origin.x += now.x - wanted.x }
         b.origin.y += now.y - wanted.y
         b = clip.constrainBoundsRect(b)
         guard abs(b.minX - clip.bounds.minX) > 0.25 || abs(b.minY - clip.bounds.minY) > 0.25 else { return }
