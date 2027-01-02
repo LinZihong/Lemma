@@ -148,7 +148,33 @@ final class CommentCards {
         }
     }
 
+    private var syncsHeld = 0, syncWanted = false
+    /// Runs something that moves and zooms the page in several steps, with one pass over the cards after it.
+    func syncOnce(_ body: () -> Void) {
+        syncsHeld += 1
+        body()
+        syncsHeld -= 1
+        if syncsHeld == 0, syncWanted { syncWanted = false; sync() }
+    }
+
+    /// While the zoom changes in every frame, pictures of the cards and icons stand in for them, and
+    /// they are drawn again at the end. AppKit has every view drawn anew for each step of a zoom, and
+    /// drawing ten cards takes longer than a frame.
+    var isZoomMoving = false {
+        didSet {
+            guard isZoomMoving != oldValue else { return }
+            for v in cards.values { v.isSteady = isZoomMoving }
+            if isZoomMoving { noteIcons.values.forEach { $0.showPicture() } } else {
+                // Made anew: an image view given its image back sets it a pixel away from where it was.
+                noteIcons.values.forEach { $0.removeFromSuperview() }
+                noteIcons = [:]
+                sync()
+            }
+        }
+    }
+
     func sync() {
+        if syncsHeld > 0 { syncWanted = true; return }
         guard let reader, let doc = reader.document else { return }
         let pages = reader.notesHidden ? [] : pagesInView(reader, doc)
         // Once PDFKit lists the pages in view (a turn or so after a jump), once more, in case the
@@ -193,8 +219,11 @@ final class CommentCards {
                     if f.intersects(visible) {
                         let id = ObjectIdentifier(a); seenIcons.insert(id)
                         if CommentCards.debugTiming, noteIcons[id] == nil { print(String(format: "icon new %.6f", CACurrentMediaTime())) }
-                        let v = noteIcons[id] ?? NoteIconView()
-                        noteIcons[id] = v
+                        let v = noteIcons[id] ?? {
+                            let v = NoteIconView()
+                            noteIcons[id] = v
+                            return v
+                        }()
                         v.annotation = a
                         if v.isHidden { v.isHidden = false }
                         // Under every open card, as PDFKit's icon is (a card over its icon hides it).
@@ -204,6 +233,7 @@ final class CommentCards {
                         }
                         if v.frame != f { v.frame = f }
                         v.color = Comments.color(a)
+                        if isZoomMoving { v.showPicture() }
                     }
                     guard isOpen(a), a !== editing else { continue }
                     let r = cardRect(for: a, page: page)
@@ -320,6 +350,21 @@ final class CommentCards {
     }
 }
 
+extension NSView {
+    /// A picture over the whole view, in a layer of its own, which AppKit does not draw again.
+    fileprivate func standIn(_ picture: CGImage) -> CALayer? {
+        guard let layer else { return nil }
+        let l = CALayer()
+        l.contents = picture
+        l.contentsGravity = .resizeAspect
+        // An icon's picture is far larger than the icon.
+        if CGFloat(picture.width) > bounds.width * 5 { l.minificationFilter = .trilinear }
+        l.frame = layer.bounds
+        layer.addSublayer(l)
+        return l
+    }
+}
+
 /// A note's icon, for a sticky note and beside a marked passage: exactly PDFKit's note icon beside
 /// a highlight with a note (the one Preview shows), drawn the way PDFKit draws it: the `text.bubble.fill` symbol in palette
 /// rendering, dark rules on the note's colour, scaled into a 16 pt square.
@@ -342,6 +387,26 @@ final class NoteIconView: NSView {
         addSubview(image)
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    /// A picture stands in for the image view from now on (see `CommentCards.isZoomMoving`).
+    func showPicture() {
+        guard still == nil, bounds.width > 0, let picture = NoteIconView.picture(color) else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        still = standIn(picture)
+        // Hidden is not enough: AppKit draws it all the same.
+        if still != nil { image.removeFromSuperview() }
+        CATransaction.commit()
+    }
+    private var still: CALayer?
+    private static var pictures: [NoteColor: CGImage] = [:]
+    private static func picture(_ c: NoteColor) -> CGImage? {
+        if let p = pictures[c] { return p }
+        let i = icon(c)
+        var r = CGRect(x: 0, y: 0, width: i.size.width * 2, height: i.size.height * 2)
+        pictures[c] = i.cgImage(forProposedRect: &r, context: nil, hints: nil)
+        return pictures[c]
+    }
 
     private static var icons: [NoteColor: NSImage] = [:]
     static func icon(_ c: NoteColor) -> NSImage {
@@ -373,7 +438,10 @@ final class CardView: NSView {
         self.annotation = annotation
         super.init(frame: .zero)
         wantsLayer = true
-        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        face.card = self
+        face.wantsLayer = true
+        face.layerContentsRedrawPolicy = .onSetNeedsDisplay
+        addSubview(face)
         layer?.shadowColor = NSColor.black.cgColor
         layer?.shadowOffset = CGSize(width: 0, height: -1.5)
         layer?.shadowRadius = 6
@@ -381,6 +449,46 @@ final class CardView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    /// What is drawn, in a view of its own so that a picture can stand in for it.
+    private final class Face: NSView {
+        weak var card: CardView?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override var isOpaque: Bool { false }
+        override func draw(_ dirtyRect: NSRect) { NSGraphicsContext.current.map { card?.drawFace(in: $0.cgContext) } }
+    }
+    private let face = Face()
+    private var still: CALayer?
+
+    /// A picture stands in for the card (see `CommentCards.isZoomMoving`).
+    var isSteady = false {
+        didSet {
+            guard isSteady != oldValue else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            still?.removeFromSuperlayer()
+            still = isSteady ? picture().flatMap(standIn) : nil
+            if still != nil { face.removeFromSuperview() } else if face.superview == nil {
+                face.frame = bounds
+                addSubview(face)
+                face.needsDisplay = true
+            }
+            CATransaction.commit()
+        }
+    }
+
+    private func picture() -> CGImage? {
+        let s = face.layer?.contentsScale ?? 2, w = Int((bounds.width * s).rounded()), h = Int((bounds.height * s).rounded())
+        guard w > 0, h > 0, let space = window?.colorSpace?.cgColorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.scaleBy(x: CGFloat(w) / bounds.width, y: CGFloat(h) / bounds.height)
+        let old = NSGraphicsContext.current
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        defer { NSGraphicsContext.current = old }
+        drawFace(in: ctx)
+        return ctx.makeImage()
+    }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override var isOpaque: Bool { false }
 
@@ -391,11 +499,12 @@ final class CardView: NSView {
             || map.a != self.map.a || map.b != self.map.b || map.c != self.map.c || map.d != self.map.d
         self.map = map; self.card = card; self.tail = tail; self.layout = layout; self.color = color; self.author = author
         self.selected = selected
-        if target != frame { frame = target; needsDisplay = true }
+        if target != frame { frame = target; face.needsDisplay = true }
+        if face.frame != bounds { face.frame = bounds }
         // Selected: lifted a touch further off the page, no outline.
         layer?.shadowOpacity = selected ? 0.24 : 0.13
         layer?.shadowRadius = selected ? 9 : 6
-        if changed { needsDisplay = true }
+        if changed { face.needsDisplay = true }
     }
 
     /// A transform that scales the layer about a point given in the superview's coordinates.
@@ -457,8 +566,8 @@ final class CardView: NSView {
         CATransaction.commit()
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext, let layout else { return }
+    private func drawFace(in ctx: CGContext) {
+        guard let layout else { return }
         let toLocal = map.concatenating(Coordinates.hostToLocal(frame: frame, hostFlipped: superview?.isFlipped ?? false))
         ctx.saveGState()
         ctx.concatenate(toLocal)

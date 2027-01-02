@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         didFinishLaunching = true
         SelfTest.startIfRequested()
+        SidebarTest.startIfRequested()
         RefTest.startUITestIfRequested()
         // Warm up MathJax so the first comment feels instant.
         DispatchQueue.main.async { _ = MathEngine.shared.render("x", display: false, definitions: Settings.preamble) }

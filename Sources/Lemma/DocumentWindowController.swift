@@ -153,6 +153,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         reader.highlightedSelections = nil
         Comments.fitStickies(in: pdf)
         reader.document = pdf
+        reader.keepCentredAtFit()
         trail.attach(reader)
         trail.onChange = { [weak self] in self?.updateHistoryButtons() }
         trail.reset()
@@ -376,9 +377,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     }
 
     private func savePosition() {
-        guard let key = positionKey, let doc = reader.document, let page = reader.currentPage else { return }
-        var info: [String: Any] = ["page": doc.index(for: page), "auto": reader.autoScales, "scale": reader.scaleFactor]
-        if let dest = reader.currentDestination { info["y"] = dest.point.y }
+        // Page and height from the same point. `currentPage` is the page in the middle, another one near
+        // the end of a page, and `currentDestination` is off by the height of the toolbar.
+        guard let key = positionKey, let doc = reader.document, let place = reader.readingPlace else { return }
+        var info: [String: Any] = ["page": doc.index(for: place.page), "y": place.y,
+                                   "auto": reader.autoScales, "scale": reader.scaleFactor]
         // The window as it was last used; in full screen, the window it had before.
         if let window, !window.styleMask.contains(.fullScreen) { info["frame"] = NSStringFromRect(window.frame) }
         else if let old = savedPosition?["frame"] { info["frame"] = old }
@@ -1005,44 +1008,30 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     // MARK: Keeping your place
 
     /// Opening or closing the sidebar: the page zooms to its new fit while the panel
-    /// slides, in the same animation, and you stay at the same spot.
-    private var lastSidebarWidth: CGFloat = 250
-
+    /// slides, and you stay at the same spot.
     func keepingPlace(_ change: () -> Void) { keepingPlace(change, restore: true) }
 
     /// `restore` false: the caller moves the view itself (search goes to its match).
     func keepingPlace(_ change: () -> Void, restore: Bool) {
-        let dest = restore ? reader.currentDestination : nil
-        let auto = reader.autoScales
-        let opening = sidebarItem.isCollapsed
-        // The sidebar keeps its width while collapsed, so this is right for opening too.
-        if navigator.view.frame.width > 1 { lastSidebarWidth = navigator.view.frame.width }
-        guard auto, !Glide.reduceMotion, let scroll = reader.documentView?.enclosingScrollView, scroll.allowsMagnification else {
-            change()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                if let dest { self?.reader.go(to: dest) }
-                self?.pageChanged()
-            }
-            return
-        }
-        // The fit scale is proportional to the reader's width (measured: no fixed margin term).
-        let oldAvail = max(reader.bounds.width, 1)
-        let newAvail = max(oldAvail + (opening ? -lastSidebarWidth : lastSidebarWidth), 1)
-        let target = scroll.magnification * newAvail / oldAvail
-        reader.autoScales = false
-        // The split view animates the panel itself; the zoom runs alongside in its own group
-        // (nesting the two makes AppKit drop or undo the panel's animation).
+        if restore { reader.holdPlace() }
+        // The split view animates the panel (or not, with Reduce Motion); the zoom follows the width it leaves.
+        let follows = reader.followWidth()
         change()
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.28
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0.1, 0.25, 1)
-            scroll.animator().magnification = target
-        }, completionHandler: { [weak self] in
+        whenSidebarRests { [weak self] in
             guard let self else { return }
-            self.reader.autoScales = true
-            if let dest { self.reader.go(to: dest) }
+            if follows { self.reader.stopFollowingWidth() }
+            if restore { self.reader.letGoOfPlace() }
             self.pageChanged()
-        })
+        }
+    }
+
+    /// The panel's animation takes 0.25 s, more when it starts late: done once the width has been still for 0.05 s.
+    private func whenSidebarRests(after delay: TimeInterval = 0.25, width: CGFloat? = nil, _ done: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            let now = self.reader.bounds.width
+            if now == width { done() } else { self.whenSidebarRests(after: 0.05, width: now, done) }
+        }
     }
 
     private func setCollapsed(_ item: NSSplitViewItem, _ collapsed: Bool, restore: Bool = true) {
