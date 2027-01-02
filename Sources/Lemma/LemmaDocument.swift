@@ -69,6 +69,40 @@ final class LemmaDocument: NSDocument {
         super.canClose(withDelegate: delegate, shouldClose: shouldCloseSelector, contextInfo: contextInfo)
     }
 
+    // MARK: Preview
+
+    private static var preview: URL? { NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Preview") }
+
+    /// Opens the file in Preview, with the notes as they are now: changes are saved first, what is being
+    /// written too (`data(ofType:)` includes it; the editor stays open). A file without changes is not
+    /// written.
+    @objc func openInPreview(_ sender: Any?) {
+        guard let url = fileURL else { return }
+        let writing = windowControllers.contains { ($0 as? DocumentWindowController)?.hasUnsavedDraft == true }
+        guard isDocumentEdited || writing else { showInPreview(url); return }
+        save(to: url, ofType: fileType ?? "com.adobe.pdf", for: .saveOperation) { [weak self] error in
+            // What cannot be saved is said, not shown out of date.
+            if let error { self?.present(error) } else { self?.showInPreview(url) }
+        }
+    }
+
+    private func showInPreview(_ url: URL) {
+        guard let preview = LemmaDocument.preview else { return }
+        NSWorkspace.shared.open([url], withApplicationAt: preview, configuration: .init()) { [weak self] _, error in
+            if let error { DispatchQueue.main.async { self?.present(error) } }
+        }
+    }
+
+    private func present(_ error: Error) {
+        guard let window = windowForSheet else { presentError(error); return }
+        presentError(error, modalFor: window, delegate: nil, didPresent: nil, contextInfo: nil)
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(openInPreview(_:)) { return fileURL != nil && LemmaDocument.preview != nil }
+        return super.validateUserInterfaceItem(item)
+    }
+
     override func revert(toContentsOf url: URL, ofType typeName: String) throws {
         try super.revert(toContentsOf: url, ofType: typeName)
         windowControllers.compactMap { $0 as? DocumentWindowController }.forEach { $0.documentReloaded() }

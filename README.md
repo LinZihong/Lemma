@@ -91,6 +91,7 @@ Plenty of books and scans come without links. Hold **⌘** over "Theorem 4.3", "
 | Remember this place | **⌘D**; then **Go ▸ Recent Places** |
 | Sidebar: contents, pages, notes | **⌥⌘2**, **⌥⌘3**, **⌥⌘4**; filter notes with **⌥⌘F** |
 | Search | **⌘F** |
+| Open the PDF in Preview | **⌥⌘P** |
 
 The **Notes** sidebar lists every note in reading order, typeset, with a filter. **Settings** sets your name as the notes' author, the default colour, the note font (Charter, New York, STIX Two, Latin Modern and others), whether notes start open, and whether PDFs open in windows or tabs.
 

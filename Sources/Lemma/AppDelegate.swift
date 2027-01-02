@@ -117,6 +117,8 @@ enum MainMenu {
         m.addItem(item("Open…", #selector(NSDocumentController.openDocument(_:)), "o"))
         // Open Recent is AppKit's: it adds the menu (and keeps its list) after "Open…" by itself.
         m.addItem(.separator())
+        m.addItem(item("Open in Preview", #selector(LemmaDocument.openInPreview(_:)), "p", [.command, .option]))
+        m.addItem(.separator())
         m.addItem(item("Close", #selector(NSWindow.performClose(_:)), "w"))
         m.addItem(item("Save", #selector(NSDocument.save(_:)), "s"))
         m.addItem(item("Duplicate", #selector(NSDocument.duplicate(_:)), "s", [.command, .shift]))
